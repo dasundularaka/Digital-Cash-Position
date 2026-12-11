@@ -1,0 +1,465 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------- Core Primitives ----------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBranchCode(code) {
+      return code is string && code.size() > 0 && code.size() <= 24 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimestampOrStr(val) {
+      return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
+    }
+
+    function isBootstrapAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'dasundularaka@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function myUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return hasUserDoc() && myUserData().get('active', true) == true;
+    }
+
+    function myVaultRole() {
+      return myUserData().get('role', 'MAKER');
+    }
+
+    function isVaultAdmin() {
+      return isBootstrapAdminEmail() || (
+        isActiveUser() && (
+          myVaultRole() == 'ADMIN' ||
+          myVaultRole() == 'super_admin' ||
+          myVaultRole() == 'admin'
+        )
+      );
+    }
+
+    function isBranchUser(branchCode) {
+      return isActiveUser() && myUserData().get('branchCode', '') == branchCode;
+    }
+
+    function isMakerForBranch(branchCode) {
+      return isBranchUser(branchCode) && myVaultRole() == 'MAKER';
+    }
+
+    function isCheckerForBranch(branchCode) {
+      return isBranchUser(branchCode) && myVaultRole() == 'CHECKER';
+    }
+
+    function dailyBalanceDocId(branchCode, date) {
+      return branchCode + '_' + date;
+    }
+
+    function isDayClosed(branchCode, date) {
+      return exists(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date)))
+        && get(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date))).data.status == 'CLOSED';
+    }
+
+    // ---------------- Validation Blueprints ----------------
+
+    function isValidUserPayload(data) {
+      return data.keys().hasAll(['email', 'role'])
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
+        && data.role in ['MAKER', 'CHECKER', 'ADMIN', 'super_admin', 'admin', 'user']
+        && (!('uid' in data) || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
+        && (!('id' in data) || (data.id is string && data.id.size() > 0 && data.id.size() <= 128))
+        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 40))
+        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 120))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('branchCode' in data) || isValidBranchCode(data.branchCode))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120))
+        && (!('branch' in data) || (data.branch is string && data.branch.size() <= 120))
+        && (!('active' in data) || (data.active is bool))
+        && (!('createdAt' in data) || isValidTimestampOrStr(data.createdAt))
+        && (!('updatedAt' in data) || isValidTimestampOrStr(data.updatedAt));
+    }
+
+    function isValidBranchPayload(data) {
+      return data.keys().hasAll(['id', 'name', 'branchCode'])
+        && data.keys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && isValidBranchCode(data.branchCode)
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('telephone' in data) || (data.telephone is string && data.telephone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && (!('mapLink' in data) || (data.mapLink is string && data.mapLink.size() <= 400))
+        && (!('active' in data) || (data.active is bool))
+        && (!('createdAt' in data) || isValidTimestampOrStr(data.createdAt))
+        && (!('updatedAt' in data) || isValidTimestampOrStr(data.updatedAt));
+    }
+
+    function isValidBooksMap(books) {
+      return books is map
+        && books.keys().hasAll(['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES'])
+        && books.keys().hasOnly(['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES'])
+        && books.RUNNING_CASH is map && books.RUNNING_CASH.size() <= 12
+        && books.NEW_NOTES is map && books.NEW_NOTES.size() <= 12
+        && books.COINS is map && books.COINS.size() <= 12
+        && books.SUNDRIES is map && books.SUNDRIES.size() <= 16;
+    }
+
+    function isValidVaultOpening(data) {
+      return data.keys().hasAll(['branchCode', 'branchName', 'effectiveDate', 'books', 'totalLkr', 'updatedByUid', 'updatedByName', 'updatedAt'])
+        && data.keys().hasOnly(['branchCode', 'branchName', 'effectiveDate', 'books', 'totalLkr', 'updatedByUid', 'updatedByName', 'updatedAt'])
+        && isValidBranchCode(data.branchCode)
+        && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
+        && isValidDateStr(data.effectiveDate)
+        && isValidBooksMap(data.books)
+        && (data.totalLkr is int || data.totalLkr is float) && data.totalLkr >= 0
+        && data.updatedByUid is string && data.updatedByUid.size() > 0 && data.updatedByUid.size() <= 128
+        && data.updatedByName is string && data.updatedByName.size() > 0 && data.updatedByName.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
+    function isValidVaultMovement(data) {
+      return data.keys().hasAll([
+          'id', 'branchCode', 'branchName', 'date', 'bookType', 'direction',
+          'category', 'referenceNo', 'counterparty', 'denominations', 'totalAmount',
+          'status', 'makerUid', 'makerName', 'makerEmployeeId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'branchName', 'date', 'bookType', 'direction',
+          'category', 'referenceNo', 'counterparty', 'remarks', 'denominations', 'totalAmount',
+          'status', 'makerUid', 'makerName', 'makerEmployeeId',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectionReason',
+          'createdAt', 'updatedAt', 'reviewedAt'
+        ])
+        && isValidId(data.id)
+        && isValidBranchCode(data.branchCode)
+        && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
+        && isValidDateStr(data.date)
+        && data.bookType in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES']
+        && data.direction in ['ISSUED', 'LODGED']
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 80
+        && data.referenceNo is string && data.referenceNo.size() > 0 && data.referenceNo.size() <= 64
+        && data.counterparty is string && data.counterparty.size() > 0 && data.counterparty.size() <= 120
+        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
+        && data.denominations is map && data.denominations.size() <= 16
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount > 0
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.makerUid is string && data.makerUid.size() > 0 && data.makerUid.size() <= 128
+        && data.makerName is string && data.makerName.size() > 0 && data.makerName.size() <= 120
+        && data.makerEmployeeId is string && data.makerEmployeeId.size() > 0 && data.makerEmployeeId.size() <= 40
+        && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
+        && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
+        && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
+        && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp);
+    }
+
+    function isImmutableMovementFieldsUnchanged() {
+      return incoming().id == existing().id
+        && incoming().branchCode == existing().branchCode
+        && incoming().branchName == existing().branchName
+        && incoming().date == existing().date
+        && incoming().bookType == existing().bookType
+        && incoming().direction == existing().direction
+        && incoming().category == existing().category
+        && incoming().referenceNo == existing().referenceNo
+        && incoming().counterparty == existing().counterparty
+        && incoming().get('remarks', '') == existing().get('remarks', '')
+        && incoming().denominations == existing().denominations
+        && incoming().totalAmount == existing().totalAmount
+        && incoming().makerUid == existing().makerUid
+        && incoming().makerName == existing().makerName
+        && incoming().makerEmployeeId == existing().makerEmployeeId
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    function isValidDailyBalance(data) {
+      return data.keys().hasAll([
+          'id', 'branchCode', 'branchName', 'date', 'status',
+          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+          'expectedClosingBooks', 'physicalCountBooks',
+          'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
+          'varianceTotalLkr', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'branchName', 'date', 'status',
+          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+          'expectedClosingBooks', 'physicalCountBooks',
+          'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
+          'varianceTotalLkr', 'varianceRemarks',
+          'countedByUid', 'countedByName', 'countedByEmployeeId', 'countedAt',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'closedAt',
+          'verificationHash', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidBranchCode(data.branchCode)
+        && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
+        && isValidDateStr(data.date)
+        && data.status in ['OPEN', 'COUNT_SUBMITTED', 'CLOSED']
+        && isValidBooksMap(data.openingBooks)
+        && isValidBooksMap(data.approvedIssuedBooks)
+        && isValidBooksMap(data.approvedLodgedBooks)
+        && isValidBooksMap(data.expectedClosingBooks)
+        && isValidBooksMap(data.physicalCountBooks)
+        && (data.openingTotalLkr is int || data.openingTotalLkr is float) && data.openingTotalLkr >= 0
+        && (data.expectedClosingTotalLkr is int || data.expectedClosingTotalLkr is float)
+        && (data.physicalCountTotalLkr is int || data.physicalCountTotalLkr is float) && data.physicalCountTotalLkr >= 0
+        && (data.varianceTotalLkr is int || data.varianceTotalLkr is float)
+        && (!('varianceRemarks' in data) || data.varianceRemarks == null || (data.varianceRemarks is string && data.varianceRemarks.size() <= 500))
+        && (!('countedByUid' in data) || data.countedByUid == null || (data.countedByUid is string && data.countedByUid.size() <= 128))
+        && (!('countedByName' in data) || data.countedByName == null || (data.countedByName is string && data.countedByName.size() <= 120))
+        && (!('countedByEmployeeId' in data) || data.countedByEmployeeId == null || (data.countedByEmployeeId is string && data.countedByEmployeeId.size() <= 40))
+        && (!('countedAt' in data) || data.countedAt == null || data.countedAt is timestamp)
+        && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
+        && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
+        && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
+        && (!('closedAt' in data) || data.closedAt == null || data.closedAt is timestamp)
+        && (!('verificationHash' in data) || data.verificationHash == null || (data.verificationHash is string && data.verificationHash.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'branchCode', 'date', 'action',
+          'actorUid', 'actorName', 'actorEmployeeId', 'actorRole',
+          'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'date', 'action',
+          'actorUid', 'actorName', 'actorEmployeeId', 'actorRole',
+          'targetType', 'targetId', 'summary', 'amountLkr', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidBranchCode(data.branchCode)
+        && isValidDateStr(data.date)
+        && data.action is string && data.action.size() > 0 && data.action.size() <= 64
+        && data.actorUid is string && data.actorUid.size() > 0 && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() > 0 && data.actorName.size() <= 120
+        && data.actorEmployeeId is string && data.actorEmployeeId.size() > 0 && data.actorEmployeeId.size() <= 40
+        && data.actorRole is string && data.actorRole.size() > 0 && data.actorRole.size() <= 32
+        && data.targetType is string && data.targetType.size() > 0 && data.targetType.size() <= 40
+        && data.targetId is string && data.targetId.size() > 0 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 500
+        && (!('amountLkr' in data) || data.amountLkr == null || (data.amountLkr is int || data.amountLkr is float))
+        && data.createdAt == request.time;
+    }
+
+    // ---------------- Collection Rules ----------------
+
+    // Startup connection verification doc
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Branches directory (captured from existing database)
+    match /branches/{branchId} {
+      allow get: if isSignedIn() && isValidId(branchId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranchPayload(incoming())
+        && isVaultAdmin();
+      allow update: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranchPayload(incoming())
+        && isVaultAdmin();
+      allow delete: if isVaultAdmin();
+    }
+
+    // User profiles with strict PII isolation & RBAC protection
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isVaultAdmin());
+      allow list: if isVaultAdmin()
+        || (isSignedIn() && request.auth.token.email != null && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower());
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPayload(incoming())
+        && isVaultAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPayload(incoming())
+        && (
+          isVaultAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'fullName', 'employeeId', 'branchCode', 'branchName', 'active', 'role', 'themePreference', 'updatedAt'])
+            && incoming().get('active', true) == existing().get('active', true)
+            && (
+              incoming().role == existing().role ||
+              (existing().role in ['super_admin', 'admin'] && incoming().role == 'ADMIN') ||
+              (existing().role == 'user' && incoming().role == 'MAKER')
+            )
+          )
+        );
+
+      allow delete: if isVaultAdmin() && userId != request.auth.uid;
+    }
+
+    // Branch initial opening balances
+    match /vault_openings/{branchCode} {
+      allow get: if isValidBranchCode(branchCode) && (isBranchUser(branchCode) || isVaultAdmin());
+      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
+      allow create, update: if isSignedIn()
+        && isValidBranchCode(branchCode)
+        && isValidVaultOpening(incoming())
+        && incoming().branchCode == branchCode
+        && incoming().updatedByUid == request.auth.uid
+        && (isVaultAdmin() || isMakerForBranch(branchCode));
+      allow delete: if false;
+    }
+
+    // Dual-Control Vault Cash Movements (strict Maker-Checker enforcement)
+    match /vault_movements/{movementId} {
+      allow get: if isValidId(movementId) && (isBranchUser(existing().branchCode) || isVaultAdmin());
+      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+
+      // Only active MAKER in the branch can create PENDING movements on an open day
+      allow create: if isSignedIn()
+        && isValidId(movementId)
+        && isValidVaultMovement(incoming())
+        && incoming().id == movementId
+        && isMakerForBranch(incoming().branchCode)
+        && incoming().status == 'PENDING'
+        && incoming().makerUid == request.auth.uid
+        && incoming().get('checkerUid', null) == null
+        && incoming().get('checkerName', null) == null
+        && incoming().get('checkerEmployeeId', null) == null
+        && incoming().get('rejectionReason', null) == null
+        && incoming().get('reviewedAt', null) == null
+        && !isDayClosed(incoming().branchCode, incoming().date)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Only active CHECKER in the branch (who is NOT the Maker) can transition PENDING -> APPROVED or REJECTED on an open day
+      allow update: if isSignedIn()
+        && isValidId(movementId)
+        && isValidVaultMovement(incoming())
+        && isCheckerForBranch(existing().branchCode)
+        && existing().status == 'PENDING'
+        && existing().makerUid != request.auth.uid
+        && !isDayClosed(existing().branchCode, existing().date)
+        && isImmutableMovementFieldsUnchanged()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+          'rejectionReason', 'reviewedAt', 'updatedAt'
+        ])
+        && incoming().checkerUid == request.auth.uid
+        && incoming().reviewedAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'APPROVED' && incoming().get('rejectionReason', null) == null) ||
+          (incoming().status == 'REJECTED' && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3 && incoming().rejectionReason.size() <= 500)
+        );
+
+      allow delete: if false;
+    }
+
+    // Daily Vault Balance & EOD Sign-Off (keyed by branchCode_YYYY-MM-DD)
+    match /daily_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && (
+        isVaultAdmin() ||
+        (resource != null && isBranchUser(existing().branchCode)) ||
+        (
+          resource == null &&
+          isActiveUser() &&
+          balanceId.size() > 11 &&
+          balanceId[balanceId.size() - 11 : balanceId.size() - 10] == '_' &&
+          balanceId[0 : balanceId.size() - 11] == myUserData().get('branchCode', '')
+        )
+      );
+      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+
+      // Maker saves physical vault count (OPEN or COUNT_SUBMITTED)
+      allow create: if isSignedIn()
+        && isValidId(balanceId)
+        && isValidDailyBalance(incoming())
+        && incoming().id == balanceId
+        && balanceId == dailyBalanceDocId(incoming().branchCode, incoming().date)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isMakerForBranch(incoming().branchCode)
+        && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
+        && incoming().countedByUid == request.auth.uid
+        && incoming().get('checkerUid', null) == null
+        && incoming().get('closedAt', null) == null;
+
+      // Maker can adjust count while not CLOSED; Checker locks day to CLOSED (must differ from countedByUid)
+      allow update: if isSignedIn()
+        && isValidId(balanceId)
+        && isValidDailyBalance(incoming())
+        && existing().status != 'CLOSED'
+        && incoming().id == existing().id
+        && incoming().branchCode == existing().branchCode
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isMakerForBranch(existing().branchCode)
+            && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
+            && incoming().countedByUid == request.auth.uid
+            && incoming().get('checkerUid', null) == null
+            && incoming().get('closedAt', null) == null
+          ) ||
+          (
+            isCheckerForBranch(existing().branchCode)
+            && incoming().status == 'CLOSED'
+            && incoming().checkerUid == request.auth.uid
+            && incoming().closedAt == request.time
+            && (existing().get('countedByUid', null) == null || existing().countedByUid != request.auth.uid)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Append-only Audit Trail
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isBranchUser(existing().branchCode) || isVaultAdmin());
+      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,170 @@
+export type VaultRole = 'MAKER' | 'CHECKER' | 'ADMIN';
+
+export type VaultBookType = 'RUNNING_CASH' | 'NEW_NOTES' | 'COINS' | 'SUNDRIES';
+
+export type MovementDirection = 'ISSUED' | 'LODGED';
+
+export type MovementStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export type DailyBalanceStatus = 'OPEN' | 'COUNT_SUBMITTED' | 'CLOSED';
+
+export interface ThemePreferences {
+  mode: 'system' | 'light' | 'dark' | 'high-contrast';
+  highContrastVariant: 'hc-dark' | 'hc-light' | 'hc-amber';
+  highContrastAccent: string;
+  borderStrength: 'standard' | 'strong';
+  focusRingStyle: 'standard' | 'thick';
+  reduceTransparency: boolean;
+  underlineLinks: boolean;
+  updatedAt?: string;
+}
+
+export interface VaultUserProfile {
+  uid: string;
+  employeeId: string;
+  fullName: string;
+  email: string;
+  branchCode: string;
+  branchName: string;
+  role: VaultRole;
+  active: boolean;
+  themePreference?: ThemePreferences;
+  createdAt?: string;
+  updatedAt?: string;
+  /** Optional legacy fields preserved from existing database records */
+  legacyRole?: string;
+}
+
+export interface VaultBranch {
+  id: string;
+  branchCode: string;
+  name: string;
+  address?: string;
+  telephone?: string;
+  email?: string;
+  notes?: string;
+  active?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type DenominationCounts = Record<string, number>;
+
+export type FourBookCounts = Record<VaultBookType, DenominationCounts>;
+
+export interface CoinPackMultiplier {
+  bagSize: number;
+  rollSize: number;
+}
+
+export type CoinPackConfigMap = Record<string, CoinPackMultiplier>;
+
+export interface VaultOpeningBalance {
+  branchCode: string;
+  branchName: string;
+  effectiveDate: string;
+  books: FourBookCounts;
+  totalLkr: number;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAt?: unknown;
+}
+
+export interface VaultMovement {
+  id: string;
+  branchCode: string;
+  branchName: string;
+  date: string; // YYYY-MM-DD
+  bookType: VaultBookType;
+  direction: MovementDirection;
+  category: string;
+  referenceNo: string;
+  counterparty: string;
+  remarks?: string;
+  denominations: DenominationCounts;
+  totalAmount: number;
+  status: MovementStatus;
+  makerUid: string;
+  makerName: string;
+  makerEmployeeId: string;
+  checkerUid: string | null;
+  checkerName: string | null;
+  checkerEmployeeId: string | null;
+  rejectionReason: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  reviewedAt?: unknown;
+}
+
+export interface DailyBalanceRecord {
+  id: string; // `${branchCode}_${date}`
+  branchCode: string;
+  branchName: string;
+  date: string; // YYYY-MM-DD
+  status: DailyBalanceStatus;
+  openingBooks: FourBookCounts;
+  approvedIssuedBooks: FourBookCounts;
+  approvedLodgedBooks: FourBookCounts;
+  expectedClosingBooks: FourBookCounts;
+  physicalCountBooks: FourBookCounts;
+  openingTotalLkr: number;
+  expectedClosingTotalLkr: number;
+  physicalCountTotalLkr: number;
+  varianceTotalLkr: number;
+  varianceRemarks: string | null;
+  countedByUid: string | null;
+  countedByName: string | null;
+  countedByEmployeeId: string | null;
+  countedAt?: unknown;
+  checkerUid: string | null;
+  checkerName: string | null;
+  checkerEmployeeId: string | null;
+  closedAt?: unknown;
+  verificationHash: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface VaultAuditLog {
+  id: string;
+  branchCode: string;
+  date: string;
+  action: string;
+  actorUid: string;
+  actorName: string;
+  actorEmployeeId: string;
+  actorRole: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  amountLkr?: number | null;
+  createdAt?: unknown;
+}
+
+export interface BookReconciliationRow {
+  denomination: number;
+  openingCount: number;
+  issuedCount: number;
+  lodgedCount: number;
+  expectedCount: number;
+  physicalCount: number;
+  varianceCount: number;
+  openingLkr: number;
+  issuedLkr: number;
+  lodgedLkr: number;
+  expectedLkr: number;
+  physicalLkr: number;
+  varianceLkr: number;
+}
+
+export interface BookReconciliationSummary {
+  bookType: VaultBookType;
+  label: string;
+  rows: BookReconciliationRow[];
+  openingTotalLkr: number;
+  issuedTotalLkr: number;
+  lodgedTotalLkr: number;
+  expectedTotalLkr: number;
+  physicalTotalLkr: number;
+  varianceTotalLkr: number;
+}

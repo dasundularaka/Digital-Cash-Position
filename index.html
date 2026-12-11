@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Digital Cash Position — Bank Vault & Cash Balancing</title>
+    <meta name="description" content="Dual-control LKR bank vault and cash balancing system with real-time denomination tracking, Maker-Checker approvals, and audit-ready EOD registers." />
+    <meta property="og:title" content="Digital Cash Position" />
+    <meta property="og:description" content="Dual-control LKR bank vault and cash balancing system with real-time denomination tracking, Maker-Checker approvals, and audit-ready EOD registers." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <meta name="theme-color" content="#1e293b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="OT Claim" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="google-site-verification" content="s0xGzXNG_leWsdKflvFhpN_hLq-hY5TR40kjYIVC254" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('ot_theme_preferences_v1');
+          var prefs = raw ? JSON.parse(raw) : {};
+          var mode = prefs && prefs.mode ? prefs.mode : 'light';
+          var prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved =
+            mode === 'high-contrast'
+              ? prefs.highContrastVariant || 'hc-dark'
+              : mode === 'dark'
+              ? 'dark'
+              : mode === 'light'
+              ? 'light'
+              : prefersDark
+              ? 'dark'
+              : 'light';
+          var root = document.documentElement;
+          var isDarkSurface =
+            resolved === 'dark' || resolved === 'hc-dark' || resolved === 'hc-amber';
+          var isHc =
+            resolved === 'hc-dark' || resolved === 'hc-light' || resolved === 'hc-amber';
+          root.classList.toggle('dark', isDarkSurface);
+          root.classList.toggle('hc', isHc);
+          root.classList.toggle('hc-dark', resolved === 'hc-dark');
+          root.classList.toggle('hc-light', resolved === 'hc-light');
+          root.classList.toggle('hc-amber', resolved === 'hc-amber');
+          if (isHc && prefs.borderStrength !== 'standard') root.classList.add('hc-strong-borders');
+          if (isHc && prefs.focusRingStyle !== 'standard') root.classList.add('hc-thick-focus');
+          if (isHc && prefs.reduceTransparency !== false) root.classList.add('hc-solid');
+          if (isHc && prefs.underlineLinks === true) root.classList.add('hc-underline');
+          root.setAttribute('data-theme', resolved);
+          root.style.colorScheme = isDarkSurface ? 'dark' : 'light';
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) {
+            metaTheme.setAttribute(
+              'content',
+              resolved === 'hc-dark' || resolved === 'hc-amber'
+                ? '#000000'
+                : resolved === 'hc-light'
+                ? '#FFFFFF'
+                : resolved === 'dark'
+                ? '#0b0f16'
+                : '#1e293b'
+            );
+          }
+          if (isHc && prefs.highContrastAccent) {
+            root.style.setProperty('--hc-accent', prefs.highContrastAccent);
+            root.style.setProperty('--hc-focus-color', prefs.highContrastAccent);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 dark:bg-slate-950 hc-dark:bg-black hc-amber:bg-black hc-light:bg-white text-slate-900 dark:text-slate-100 hc-dark:text-white hc-light:text-black hc-amber:text-amber-50 antialiased selection:bg-indigo-500 selection:text-white min-h-screen transition-colors duration-150">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

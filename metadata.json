@@ -1,0 +1,8 @@
+{
+  "name": "Digital Cash Position",
+  "description": "​A dual-control LKR bank vault and cash balancing web application replacing physical cash registers with real-time denomination tracking and audit trails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

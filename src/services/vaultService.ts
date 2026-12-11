@@ -1,0 +1,933 @@
+import { initializeApp, deleteApp } from 'firebase/app';
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { db, firebaseConfig } from '../firebase/config';
+import { handleFirestoreError, OperationType } from '../firebase/errors';
+import {
+  DailyBalanceRecord,
+  DenominationCounts,
+  FourBookCounts,
+  MovementDirection,
+  VaultAuditLog,
+  VaultBookType,
+  VaultBranch,
+  VaultMovement,
+  VaultOpeningBalance,
+  VaultRole,
+  VaultUserProfile,
+} from '../types/vault';
+import {
+  calculateBookTotalLkr,
+  calculateFourBooksTotalLkr,
+  createEmptyFourBookCounts,
+  generateVerificationHash,
+  getBookMeta,
+  getTodayDateStr,
+  normalizeDenominationCounts,
+  normalizeFourBookCounts,
+} from '../utils/vaultMath';
+import { sanitizeFirestoreData } from '../utils/firestoreUtils';
+import { showIslandError, showIslandSuccess, showIslandWarning } from '../utils/dynamicIslandBus';
+
+export function formatFirebaseActionError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('operation-not-allowed')) {
+    return 'Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication -> Sign-in method.';
+  }
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return 'Security Rule Rejection: Your role, branch assignment, or day-lock status does not permit this operation.';
+  }
+  if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+    return 'Network unavailable. Please verify your internet connection and retry.';
+  }
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+    return 'Database daily quota reached. Please try again later.';
+  }
+  return raw || fallback;
+}
+
+function makeDocId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export function normalizeBranchCode(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-');
+}
+
+export function mapRawUserToVaultProfile(
+  docId: string,
+  raw: Record<string, any>,
+  branches: VaultBranch[] = []
+): VaultUserProfile {
+  const email = String(raw.email || '').trim().toLowerCase();
+  const fullName = String(raw.fullName || raw.name || email || 'Staff Member').trim();
+  const employeeId = String(raw.employeeId || raw.employeeNumber || raw.pfNumber || '').trim();
+  const rawBranchName = String(raw.branchName || raw.branch || '').trim();
+
+  let branchCode = raw.branchCode ? normalizeBranchCode(raw.branchCode) : '';
+  let branchName = rawBranchName;
+
+  if (!branchCode && rawBranchName && branches.length > 0) {
+    const matched = branches.find(
+      (b) => b.name.toLowerCase().trim() === rawBranchName.toLowerCase().trim()
+    );
+    if (matched?.branchCode) {
+      branchCode = normalizeBranchCode(matched.branchCode);
+      branchName = matched.name;
+    }
+  }
+
+  if (branchCode && !branchName && branches.length > 0) {
+    const matchedByCode = branches.find((b) => b.branchCode === branchCode);
+    if (matchedByCode) {
+      branchName = matchedByCode.name;
+    }
+  }
+
+  if (!branchCode && branches.length > 0) {
+    branchCode = branches[0].branchCode;
+    branchName = branchName || branches[0].name;
+  }
+
+  let role: VaultRole = 'MAKER';
+  const rawRole = String(raw.role || '').trim();
+  if (rawRole === 'MAKER' || rawRole === 'CHECKER' || rawRole === 'ADMIN') {
+    role = rawRole;
+  } else if (
+    rawRole === 'super_admin' ||
+    rawRole === 'admin' ||
+    email === 'dasundularaka@gmail.com'
+  ) {
+    role = 'ADMIN';
+  }
+
+  return {
+    uid: String(raw.uid || raw.id || docId),
+    employeeId: employeeId || docId.slice(0, 12),
+    fullName,
+    email,
+    branchCode,
+    branchName: branchName || branchCode,
+    role,
+    active: raw.active !== false,
+    themePreference: raw.themePreference,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+    legacyRole: rawRole !== role ? rawRole : undefined,
+  };
+}
+
+export async function appendVaultAuditLog(params: {
+  branchCode: string;
+  date: string;
+  action: string;
+  actor: VaultUserProfile;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  amountLkr?: number | null;
+}): Promise<void> {
+  if (!params.branchCode) return;
+  const id = makeDocId('aud');
+  const payload = sanitizeFirestoreData({
+    id,
+    branchCode: normalizeBranchCode(params.branchCode),
+    date: params.date || getTodayDateStr(),
+    action: params.action,
+    actorUid: params.actor.uid,
+    actorName: params.actor.fullName,
+    actorEmployeeId: params.actor.employeeId,
+    actorRole: params.actor.role,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    summary: params.summary.slice(0, 480),
+    amountLkr: typeof params.amountLkr === 'number' ? params.amountLkr : null,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(doc(db, 'audit_logs', id), payload);
+  } catch (error) {
+    console.warn('Audit log write note:', error);
+  }
+}
+
+export async function fetchBranchesOnce(): Promise<VaultBranch[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'branches'), limit(200)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, any>;
+        return {
+          id: String(data.id || d.id),
+          branchCode: normalizeBranchCode(data.branchCode || d.id),
+          name: String(data.name || 'Unnamed Branch'),
+          address: data.address ? String(data.address) : undefined,
+          telephone: data.telephone ? String(data.telephone) : undefined,
+          email: data.email ? String(data.email) : undefined,
+          notes: data.notes ? String(data.notes) : undefined,
+          active: data.active !== false,
+        } as VaultBranch;
+      })
+      .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeToBranches(
+  onData: (branches: VaultBranch[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  const q = query(collection(db, 'branches'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, any>;
+          return {
+            id: String(data.id || d.id),
+            branchCode: normalizeBranchCode(data.branchCode || d.id),
+            name: String(data.name || 'Unnamed Branch'),
+            address: data.address ? String(data.address) : undefined,
+            telephone: data.telephone ? String(data.telephone) : undefined,
+            email: data.email ? String(data.email) : undefined,
+            notes: data.notes ? String(data.notes) : undefined,
+            active: data.active !== false,
+          } as VaultBranch;
+        })
+        .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
+      onData(list);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(err, 'Failed to sync branches.');
+      showIslandError(msg, 'Branch Sync Error');
+      onError?.(msg);
+    }
+  );
+}
+
+export function subscribeToVaultUsers(
+  branches: VaultBranch[],
+  onData: (users: VaultUserProfile[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  const q = query(collection(db, 'users'), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapRawUserToVaultProfile(d.id, d.data() as Record<string, any>, branches))
+        .sort((a, b) => a.fullName.localeCompare(b.fullName));
+      onData(list);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(err, 'Failed to load staff directory.');
+      onError?.(msg);
+    }
+  );
+}
+
+export function subscribeToBranchMovements(
+  branchCode: string,
+  date: string,
+  onData: (movements: VaultMovement[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!branchCode) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'vault_movements'),
+    where('branchCode', '==', branchCode),
+    where('date', '==', date),
+    limit(250)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as VaultMovement);
+      items.sort((a, b) => {
+        const ta = (a.createdAt as any)?.seconds || 0;
+        const tb = (b.createdAt as any)?.seconds || 0;
+        return tb - ta;
+      });
+      onData(items);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(err, 'Real-time movement listener failed.');
+      showIslandError(msg, 'Vault Sync Error');
+      onError?.(msg);
+    }
+  );
+}
+
+export function subscribeToDailyBalance(
+  branchCode: string,
+  date: string,
+  onData: (balance: DailyBalanceRecord | null) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!branchCode) {
+    onData(null);
+    return () => {};
+  }
+  const balanceId = `${branchCode}_${date}`;
+  return onSnapshot(
+    doc(db, 'daily_balances', balanceId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(snap.data() as DailyBalanceRecord);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(err, 'Failed to sync daily balance record.');
+      showIslandError(msg, 'EOD Sync Error');
+      onError?.(msg);
+    }
+  );
+}
+
+export function subscribeToOpeningBalance(
+  branchCode: string,
+  onChange: () => void
+): Unsubscribe {
+  if (!branchCode) return () => {};
+  return onSnapshot(
+    doc(db, 'vault_openings', branchCode),
+    () => {
+      onChange();
+    },
+    () => {}
+  );
+}
+
+export function subscribeToBranchAuditLogs(
+  branchCode: string,
+  dateFilter: string | null,
+  onData: (logs: VaultAuditLog[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!branchCode) {
+    onData([]);
+    return () => {};
+  }
+  const constraints = dateFilter
+    ? [
+        where('branchCode', '==', branchCode),
+        where('date', '==', dateFilter),
+        limit(200),
+      ]
+    : [where('branchCode', '==', branchCode), limit(200)];
+
+  const q = query(collection(db, 'audit_logs'), ...constraints);
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const logs = snap.docs.map((d) => d.data() as VaultAuditLog);
+      logs.sort((a, b) => {
+        const ta = (a.createdAt as any)?.seconds || 0;
+        const tb = (b.createdAt as any)?.seconds || 0;
+        return tb - ta;
+      });
+      onData(logs);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(err, 'Failed to stream audit trail.');
+      onError?.(msg);
+    }
+  );
+}
+
+export async function fetchEffectiveOpeningBalance(
+  branchCode: string,
+  targetDate: string
+): Promise<{
+  books: FourBookCounts;
+  sourceLabel: string;
+  sourceDate?: string;
+}> {
+  if (!branchCode) {
+    return {
+      books: createEmptyFourBookCounts(),
+      sourceLabel: 'Select or create a branch to view opening vault stock',
+    };
+  }
+
+  try {
+    const closedSnap = await getDocs(
+      query(
+        collection(db, 'daily_balances'),
+        where('branchCode', '==', branchCode),
+        where('status', '==', 'CLOSED'),
+        where('date', '<', targetDate),
+        orderBy('date', 'desc'),
+        limit(1)
+      )
+    );
+
+    if (!closedSnap.empty) {
+      const prev = closedSnap.docs[0].data() as DailyBalanceRecord;
+      return {
+        books: normalizeFourBookCounts(prev.physicalCountBooks),
+        sourceLabel: `Carried forward from closed EOD register (${prev.date})`,
+        sourceDate: prev.date,
+      };
+    }
+  } catch (err) {
+    try {
+      const branchClosed = await getDocs(
+        query(
+          collection(db, 'daily_balances'),
+          where('branchCode', '==', branchCode),
+          limit(100)
+        )
+      );
+      const candidates = branchClosed.docs
+        .map((d) => d.data() as DailyBalanceRecord)
+        .filter((r) => r.status === 'CLOSED' && r.date < targetDate)
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      if (candidates.length > 0) {
+        const prev = candidates[0];
+        return {
+          books: normalizeFourBookCounts(prev.physicalCountBooks),
+          sourceLabel: `Carried forward from closed EOD register (${prev.date})`,
+          sourceDate: prev.date,
+        };
+      }
+    } catch {
+      console.warn('Opening balance fallback query note:', err);
+    }
+  }
+
+  try {
+    const openingSnap = await getDoc(doc(db, 'vault_openings', branchCode));
+    if (openingSnap.exists()) {
+      const data = openingSnap.data() as VaultOpeningBalance;
+      return {
+        books: normalizeFourBookCounts(data.books),
+        sourceLabel: `Baseline vault opening stock (effective ${data.effectiveDate})`,
+        sourceDate: data.effectiveDate,
+      };
+    }
+  } catch {
+    // ignore
+  }
+
+  return {
+    books: createEmptyFourBookCounts(),
+    sourceLabel: 'No opening stock initialized yet for this branch',
+  };
+}
+
+export async function saveBranchOpeningBalance(params: {
+  branchCode: string;
+  branchName: string;
+  effectiveDate: string;
+  books: FourBookCounts;
+  actor: VaultUserProfile;
+}): Promise<void> {
+  const normalized = normalizeFourBookCounts(params.books);
+  const totalLkr = calculateFourBooksTotalLkr(normalized);
+  const path = `vault_openings/${params.branchCode}`;
+
+  try {
+    await setDoc(doc(db, 'vault_openings', params.branchCode), {
+      branchCode: params.branchCode,
+      branchName: params.branchName,
+      effectiveDate: params.effectiveDate,
+      books: normalized,
+      totalLkr,
+      updatedByUid: params.actor.uid,
+      updatedByName: params.actor.fullName,
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: params.branchCode,
+      date: params.effectiveDate,
+      action: 'OPENING_INITIALIZED',
+      actor: params.actor,
+      targetType: 'vault_opening',
+      targetId: params.branchCode,
+      summary: `Set baseline opening vault stock for ${params.branchCode}`,
+      amountLkr: totalLkr,
+    });
+
+    showIslandSuccess('Opening vault stock saved successfully.', 'Opening Stock Updated');
+  } catch (error) {
+    showIslandError(formatFirebaseActionError(error, 'Failed to save opening stock.'), 'Save Rejected');
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createVaultMovement(params: {
+  actor: VaultUserProfile;
+  date: string;
+  bookType: VaultBookType;
+  direction: MovementDirection;
+  category: string;
+  referenceNo: string;
+  counterparty: string;
+  remarks?: string;
+  denominations: DenominationCounts;
+}): Promise<VaultMovement> {
+  const normalizedDenoms = normalizeDenominationCounts(params.bookType, params.denominations);
+  const totalAmount = calculateBookTotalLkr(params.bookType, normalizedDenoms);
+  if (totalAmount <= 0) {
+    throw new Error('Total movement amount must be greater than LKR 0.00.');
+  }
+
+  const id = makeDocId('mov');
+  const movement: VaultMovement = {
+    id,
+    branchCode: params.actor.branchCode,
+    branchName: params.actor.branchName,
+    date: params.date,
+    bookType: params.bookType,
+    direction: params.direction,
+    category: params.category.trim(),
+    referenceNo: params.referenceNo.trim(),
+    counterparty: params.counterparty.trim(),
+    remarks: (params.remarks || '').trim(),
+    denominations: normalizedDenoms,
+    totalAmount,
+    status: 'PENDING',
+    makerUid: params.actor.uid,
+    makerName: params.actor.fullName,
+    makerEmployeeId: params.actor.employeeId,
+    checkerUid: null,
+    checkerName: null,
+    checkerEmployeeId: null,
+    rejectionReason: null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    reviewedAt: null,
+  };
+
+  try {
+    await setDoc(doc(db, 'vault_movements', id), sanitizeFirestoreData(movement));
+    await appendVaultAuditLog({
+      branchCode: params.actor.branchCode,
+      date: params.date,
+      action: 'MOVEMENT_CREATED',
+      actor: params.actor,
+      targetType: 'vault_movement',
+      targetId: id,
+      summary: `${params.direction} ${getBookMeta(params.bookType).shortLabel} (${params.referenceNo}) submitted for Checker approval`,
+      amountLkr: totalAmount,
+    });
+    showIslandSuccess(
+      `${params.direction} movement (${params.referenceNo}) queued for Checker approval.`,
+      'Submitted to Checker'
+    );
+    return movement;
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Failed to submit vault movement.');
+    showIslandError(msg, 'Submission Blocked');
+    handleFirestoreError(error, OperationType.CREATE, `vault_movements/${id}`);
+  }
+}
+
+export async function approveVaultMovement(params: {
+  movement: VaultMovement;
+  checker: VaultUserProfile;
+}): Promise<void> {
+  const { movement, checker } = params;
+  if (movement.makerUid === checker.uid) {
+    const msg = 'Dual Control Violation: You cannot approve your own submitted movement.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `vault_movements/${movement.id}`;
+  try {
+    await updateDoc(doc(db, 'vault_movements', movement.id), {
+      status: 'APPROVED',
+      checkerUid: checker.uid,
+      checkerName: checker.fullName,
+      checkerEmployeeId: checker.employeeId,
+      rejectionReason: null,
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: movement.branchCode,
+      date: movement.date,
+      action: 'MOVEMENT_APPROVED',
+      actor: checker,
+      targetType: 'vault_movement',
+      targetId: movement.id,
+      summary: `Approved ${movement.direction} ${getBookMeta(movement.bookType).shortLabel} (${movement.referenceNo})`,
+      amountLkr: movement.totalAmount,
+    });
+
+    showIslandSuccess(`Approved movement ${movement.referenceNo}.`, 'Movement Approved');
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Failed to approve movement.');
+    showIslandError(msg, 'Approval Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectVaultMovement(params: {
+  movement: VaultMovement;
+  checker: VaultUserProfile;
+  rejectionReason: string;
+}): Promise<void> {
+  const { movement, checker, rejectionReason } = params;
+  const cleanReason = rejectionReason.trim();
+  if (cleanReason.length < 3) {
+    throw new Error('A clear rejection reason (at least 3 characters) is required.');
+  }
+  if (movement.makerUid === checker.uid) {
+    const msg = 'Dual Control Violation: You cannot reject your own submitted movement.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `vault_movements/${movement.id}`;
+  try {
+    await updateDoc(doc(db, 'vault_movements', movement.id), {
+      status: 'REJECTED',
+      checkerUid: checker.uid,
+      checkerName: checker.fullName,
+      checkerEmployeeId: checker.employeeId,
+      rejectionReason: cleanReason,
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: movement.branchCode,
+      date: movement.date,
+      action: 'MOVEMENT_REJECTED',
+      actor: checker,
+      targetType: 'vault_movement',
+      targetId: movement.id,
+      summary: `Rejected ${movement.referenceNo}: ${cleanReason}`,
+      amountLkr: movement.totalAmount,
+    });
+
+    showIslandWarning(`Movement ${movement.referenceNo} rejected.`, 'Movement Rejected');
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Failed to reject movement.');
+    showIslandError(msg, 'Rejection Failed');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function savePhysicalVaultCount(params: {
+  actor: VaultUserProfile;
+  date: string;
+  openingBooks: FourBookCounts;
+  approvedIssuedBooks: FourBookCounts;
+  approvedLodgedBooks: FourBookCounts;
+  expectedClosingBooks: FourBookCounts;
+  physicalCountBooks: FourBookCounts;
+  varianceRemarks: string;
+  submitForSignoff: boolean;
+  existingRecord: DailyBalanceRecord | null;
+}): Promise<void> {
+  const balanceId = `${params.actor.branchCode}_${params.date}`;
+  const path = `daily_balances/${balanceId}`;
+  const openingTotalLkr = calculateFourBooksTotalLkr(params.openingBooks);
+  const expectedClosingTotalLkr = calculateFourBooksTotalLkr(params.expectedClosingBooks);
+  const physicalCountTotalLkr = calculateFourBooksTotalLkr(params.physicalCountBooks);
+  const varianceTotalLkr = physicalCountTotalLkr - expectedClosingTotalLkr;
+
+  const status = params.submitForSignoff ? 'COUNT_SUBMITTED' : 'OPEN';
+
+  try {
+    const payload: Record<string, any> = {
+      id: balanceId,
+      branchCode: params.actor.branchCode,
+      branchName: params.actor.branchName,
+      date: params.date,
+      status,
+      openingBooks: normalizeFourBookCounts(params.openingBooks),
+      approvedIssuedBooks: normalizeFourBookCounts(params.approvedIssuedBooks),
+      approvedLodgedBooks: normalizeFourBookCounts(params.approvedLodgedBooks),
+      expectedClosingBooks: normalizeFourBookCounts(params.expectedClosingBooks),
+      physicalCountBooks: normalizeFourBookCounts(params.physicalCountBooks),
+      openingTotalLkr,
+      expectedClosingTotalLkr,
+      physicalCountTotalLkr,
+      varianceTotalLkr,
+      varianceRemarks: params.varianceRemarks.trim() || null,
+      countedByUid: params.actor.uid,
+      countedByName: params.actor.fullName,
+      countedByEmployeeId: params.actor.employeeId,
+      countedAt: serverTimestamp(),
+      checkerUid: null,
+      checkerName: null,
+      checkerEmployeeId: null,
+      closedAt: null,
+      verificationHash: null,
+      createdAt: params.existingRecord?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(doc(db, 'daily_balances', balanceId), payload);
+
+    await appendVaultAuditLog({
+      branchCode: params.actor.branchCode,
+      date: params.date,
+      action: 'PHYSICAL_COUNT_SAVED',
+      actor: params.actor,
+      targetType: 'daily_balance',
+      targetId: balanceId,
+      summary: params.submitForSignoff
+        ? `Submitted physical vault count for Checker EOD sign-off (Variance: LKR ${varianceTotalLkr.toLocaleString()})`
+        : `Saved draft physical vault count`,
+      amountLkr: physicalCountTotalLkr,
+    });
+
+    showIslandSuccess(
+      params.submitForSignoff
+        ? 'Physical count submitted to Checker for EOD verification & lock.'
+        : 'Physical count saved.',
+      params.submitForSignoff ? 'Submitted for EOD Sign-Off' : 'Count Saved'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not save physical vault count.');
+    showIslandError(msg, 'Save Rejected');
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function verifyAndCloseEod(params: {
+  checker: VaultUserProfile;
+  balance: DailyBalanceRecord;
+  pendingCount: number;
+}): Promise<void> {
+  const { checker, balance, pendingCount } = params;
+  if (pendingCount > 0) {
+    throw new Error(
+      `Cannot close EOD register while ${pendingCount} movement(s) remain PENDING approval.`
+    );
+  }
+  if (balance.countedByUid && balance.countedByUid === checker.uid) {
+    throw new Error('Dual Control Violation: Checker locking EOD must differ from the Maker who counted.');
+  }
+  if (balance.varianceTotalLkr !== 0 && !balance.varianceRemarks?.trim()) {
+    throw new Error('Non-zero variance requires a recorded variance explanation before closing.');
+  }
+
+  const verificationHash = await generateVerificationHash({
+    branchCode: balance.branchCode,
+    date: balance.date,
+    expectedClosingTotalLkr: balance.expectedClosingTotalLkr,
+    physicalCountTotalLkr: balance.physicalCountTotalLkr,
+    varianceTotalLkr: balance.varianceTotalLkr,
+    countedByUid: balance.countedByUid || 'SYSTEM',
+    checkerUid: checker.uid,
+  });
+
+  const path = `daily_balances/${balance.id}`;
+  try {
+    await updateDoc(doc(db, 'daily_balances', balance.id), {
+      status: 'CLOSED',
+      checkerUid: checker.uid,
+      checkerName: checker.fullName,
+      checkerEmployeeId: checker.employeeId,
+      closedAt: serverTimestamp(),
+      verificationHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: balance.branchCode,
+      date: balance.date,
+      action: 'EOD_CLOSED',
+      actor: checker,
+      targetType: 'daily_balance',
+      targetId: balance.id,
+      summary: `Verified & Locked Official EOD Vault Register (${verificationHash})`,
+      amountLkr: balance.physicalCountTotalLkr,
+    });
+
+    showIslandSuccess(
+      `EOD Register locked for ${balance.date}. Hash: ${verificationHash}`,
+      'EOD Verified & Locked'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not lock EOD register.');
+    showIslandError(msg, 'EOD Lock Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveVaultBranch(params: {
+  branch: VaultBranch;
+  actor: VaultUserProfile;
+}): Promise<void> {
+  const cleanCode = normalizeBranchCode(params.branch.branchCode);
+  const id = params.branch.id || `br_${cleanCode.toLowerCase()}`;
+  const path = `branches/${id}`;
+  const nowIso = new Date().toISOString();
+
+  try {
+    await setDoc(
+      doc(db, 'branches', id),
+      sanitizeFirestoreData({
+        id,
+        branchCode: cleanCode,
+        name: params.branch.name.trim(),
+        address: params.branch.address?.trim() || '',
+        telephone: params.branch.telephone?.trim() || '',
+        email: params.branch.email?.trim() || '',
+        active: params.branch.active !== false,
+        createdAt: params.branch.createdAt || nowIso,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    );
+
+    await appendVaultAuditLog({
+      branchCode: cleanCode,
+      date: getTodayDateStr(),
+      action: 'BRANCH_UPDATED',
+      actor: params.actor,
+      targetType: 'branch',
+      targetId: id,
+      summary: `Saved branch ${cleanCode} — ${params.branch.name.trim()}`,
+    });
+
+    showIslandSuccess(`Branch ${cleanCode} saved.`, 'Branch Directory Updated');
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not save branch.');
+    showIslandError(msg, 'Branch Save Failed');
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function adminCreateVaultUser(params: {
+  actor: VaultUserProfile;
+  email: string;
+  password: string;
+  fullName: string;
+  employeeId: string;
+  branchCode: string;
+  branchName: string;
+  role: VaultRole;
+}): Promise<VaultUserProfile> {
+  const secondaryAppName = `vault-admin-user-${Date.now()}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  try {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, params.password);
+    const uid = cred.user.uid;
+    await signOut(secondaryAuth).catch(() => {});
+
+    const nowIso = new Date().toISOString();
+    const profile: VaultUserProfile = {
+      uid,
+      employeeId: params.employeeId.trim(),
+      fullName: params.fullName.trim(),
+      email: cleanEmail,
+      branchCode: normalizeBranchCode(params.branchCode),
+      branchName: params.branchName.trim(),
+      role: params.role,
+      active: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await setDoc(doc(db, 'users', uid), {
+      ...profile,
+      id: uid,
+      name: profile.fullName,
+      employeeNumber: profile.employeeId,
+      branch: profile.branchName,
+    });
+
+    await appendVaultAuditLog({
+      branchCode: profile.branchCode,
+      date: getTodayDateStr(),
+      action: 'USER_UPDATED',
+      actor: params.actor,
+      targetType: 'user',
+      targetId: uid,
+      summary: `Provisioned ${profile.role} user ${profile.fullName} (${profile.employeeId}) for ${profile.branchCode}`,
+    });
+
+    showIslandSuccess(`Created ${profile.role} account for ${profile.fullName}.`, 'Staff Provisioned');
+    return profile;
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not create user account.');
+    showIslandError(msg, 'Provisioning Failed');
+    throw new Error(msg);
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
+  }
+}
+
+export async function adminUpdateVaultUser(params: {
+  actor: VaultUserProfile;
+  target: VaultUserProfile;
+}): Promise<void> {
+  const path = `users/${params.target.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', params.target.uid), {
+      uid: params.target.uid,
+      employeeId: params.target.employeeId.trim(),
+      fullName: params.target.fullName.trim(),
+      name: params.target.fullName.trim(),
+      branchCode: normalizeBranchCode(params.target.branchCode),
+      branchName: params.target.branchName.trim(),
+      branch: params.target.branchName.trim(),
+      role: params.target.role,
+      active: params.target.active,
+      updatedAt: new Date().toISOString(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: params.target.branchCode,
+      date: getTodayDateStr(),
+      action: 'USER_UPDATED',
+      actor: params.actor,
+      targetType: 'user',
+      targetId: params.target.uid,
+      summary: `Updated ${params.target.fullName} (${params.target.employeeId}): ${params.target.role} @ ${params.target.branchCode} (${params.target.active ? 'Active' : 'Suspended'})`,
+    });
+
+    showIslandSuccess(`Updated ${params.target.fullName}.`, 'Staff Profile Saved');
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not update staff profile.');
+    showIslandError(msg, 'Update Failed');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

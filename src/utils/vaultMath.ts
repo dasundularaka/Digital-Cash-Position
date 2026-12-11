@@ -1,0 +1,331 @@
+import {
+  BookReconciliationRow,
+  BookReconciliationSummary,
+  CoinPackConfigMap,
+  DenominationCounts,
+  FourBookCounts,
+  VaultBookType,
+  VaultMovement,
+} from '../types/vault';
+
+export const LKR_NOTE_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20] as const;
+export const LKR_COIN_DENOMINATIONS = [20, 10, 5, 2, 1] as const;
+export const LKR_SUNDRY_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10, 5, 2, 1] as const;
+
+export const VAULT_BOOKS: Array<{
+  type: VaultBookType;
+  label: string;
+  shortLabel: string;
+  description: string;
+  denominations: readonly number[];
+  kind: 'notes' | 'coins' | 'mixed';
+}> = [
+  {
+    type: 'RUNNING_CASH',
+    label: 'Running Cash Book',
+    shortLabel: 'Running Cash',
+    description: 'Circulating fit LKR currency notes for teller & ATM operations',
+    denominations: LKR_NOTE_DENOMINATIONS,
+    kind: 'notes',
+  },
+  {
+    type: 'NEW_NOTES',
+    label: 'New Notes Book',
+    shortLabel: 'New Notes',
+    description: 'Fresh mint CBSL currency note bundles held in reserve',
+    denominations: LKR_NOTE_DENOMINATIONS,
+    kind: 'notes',
+  },
+  {
+    type: 'COINS',
+    label: 'Coins Book',
+    shortLabel: 'Coins',
+    description: 'LKR metallic coins tracked by bags, rolls, and loose pieces',
+    denominations: LKR_COIN_DENOMINATIONS,
+    kind: 'coins',
+  },
+  {
+    type: 'SUNDRIES',
+    label: 'Sundries & Unserviceable Book',
+    shortLabel: 'Sundries & Unserviceable',
+    description: 'Mutilated, soiled, and unserviceable notes/coins awaiting CBSL remittance',
+    denominations: LKR_SUNDRY_DENOMINATIONS,
+    kind: 'mixed',
+  },
+];
+
+export const DEFAULT_COIN_PACK_CONFIG: CoinPackConfigMap = {
+  '20': { bagSize: 500, rollSize: 50 },
+  '10': { bagSize: 500, rollSize: 50 },
+  '5': { bagSize: 500, rollSize: 50 },
+  '2': { bagSize: 500, rollSize: 50 },
+  '1': { bagSize: 500, rollSize: 50 },
+};
+
+export function getBookMeta(bookType: VaultBookType) {
+  return VAULT_BOOKS.find((b) => b.type === bookType) || VAULT_BOOKS[0];
+}
+
+export function getDenominationsForBook(bookType: VaultBookType): readonly number[] {
+  return getBookMeta(bookType).denominations;
+}
+
+export function isCoinDenominationForBook(bookType: VaultBookType, denom: number): boolean {
+  if (bookType === 'COINS') return true;
+  if (bookType === 'SUNDRIES') return denom <= 10;
+  return false;
+}
+
+export function createEmptyDenominationCounts(bookType: VaultBookType): DenominationCounts {
+  const counts: DenominationCounts = {};
+  for (const d of getDenominationsForBook(bookType)) {
+    counts[String(d)] = 0;
+  }
+  return counts;
+}
+
+export function createEmptyFourBookCounts(): FourBookCounts {
+  return {
+    RUNNING_CASH: createEmptyDenominationCounts('RUNNING_CASH'),
+    NEW_NOTES: createEmptyDenominationCounts('NEW_NOTES'),
+    COINS: createEmptyDenominationCounts('COINS'),
+    SUNDRIES: createEmptyDenominationCounts('SUNDRIES'),
+  };
+}
+
+export function normalizeDenominationCounts(
+  bookType: VaultBookType,
+  raw?: Partial<DenominationCounts> | null
+): DenominationCounts {
+  const out = createEmptyDenominationCounts(bookType);
+  if (!raw) return out;
+  for (const d of getDenominationsForBook(bookType)) {
+    const key = String(d);
+    const val = Number(raw[key] ?? 0);
+    out[key] = Number.isFinite(val) && val >= 0 ? Math.floor(val) : 0;
+  }
+  return out;
+}
+
+export function normalizeFourBookCounts(raw?: Partial<FourBookCounts> | null): FourBookCounts {
+  return {
+    RUNNING_CASH: normalizeDenominationCounts('RUNNING_CASH', raw?.RUNNING_CASH),
+    NEW_NOTES: normalizeDenominationCounts('NEW_NOTES', raw?.NEW_NOTES),
+    COINS: normalizeDenominationCounts('COINS', raw?.COINS),
+    SUNDRIES: normalizeDenominationCounts('SUNDRIES', raw?.SUNDRIES),
+  };
+}
+
+export function calculateBookTotalLkr(
+  bookType: VaultBookType,
+  counts?: Partial<DenominationCounts> | null
+): number {
+  if (!counts) return 0;
+  let total = 0;
+  for (const d of getDenominationsForBook(bookType)) {
+    const qty = Number(counts[String(d)] ?? 0);
+    if (Number.isFinite(qty) && qty > 0) {
+      total += d * Math.floor(qty);
+    }
+  }
+  return total;
+}
+
+export function calculateFourBooksTotalLkr(books?: Partial<FourBookCounts> | null): number {
+  if (!books) return 0;
+  return VAULT_BOOKS.reduce(
+    (sum, book) => sum + calculateBookTotalLkr(book.type, books[book.type]),
+    0
+  );
+}
+
+export function formatLkr(amount: number, showDecimals = true): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const absFormatted = Math.abs(safe).toLocaleString('en-LK', {
+    minimumFractionDigits: showDecimals ? 2 : 0,
+    maximumFractionDigits: showDecimals ? 2 : 0,
+  });
+  return safe < 0 ? `-LKR ${absFormatted}` : `LKR ${absFormatted}`;
+}
+
+export function formatPieces(count: number): string {
+  const safe = Number.isFinite(count) ? Math.round(count) : 0;
+  return safe.toLocaleString('en-US');
+}
+
+export function aggregateApprovedMovementsByBook(
+  movements: VaultMovement[]
+): {
+  issued: FourBookCounts;
+  lodged: FourBookCounts;
+} {
+  const issued = createEmptyFourBookCounts();
+  const lodged = createEmptyFourBookCounts();
+
+  for (const m of movements) {
+    if (m.status !== 'APPROVED') continue;
+    const target = m.direction === 'ISSUED' ? issued[m.bookType] : lodged[m.bookType];
+    if (!target) continue;
+    for (const d of getDenominationsForBook(m.bookType)) {
+      const key = String(d);
+      const qty = Number(m.denominations?.[key] ?? 0);
+      if (Number.isFinite(qty) && qty > 0) {
+        target[key] = (target[key] || 0) + Math.floor(qty);
+      }
+    }
+  }
+
+  return { issued, lodged };
+}
+
+export function computeExpectedClosingBooks(
+  openingBooks: FourBookCounts,
+  issuedBooks: FourBookCounts,
+  lodgedBooks: FourBookCounts
+): FourBookCounts {
+  const expected = createEmptyFourBookCounts();
+  for (const book of VAULT_BOOKS) {
+    for (const d of book.denominations) {
+      const k = String(d);
+      const openQty = openingBooks[book.type]?.[k] || 0;
+      const inQty = lodgedBooks[book.type]?.[k] || 0;
+      const outQty = issuedBooks[book.type]?.[k] || 0;
+      expected[book.type][k] = openQty + inQty - outQty;
+    }
+  }
+  return expected;
+}
+
+export function computeBookReconciliation(
+  bookType: VaultBookType,
+  openingBooks: FourBookCounts,
+  issuedBooks: FourBookCounts,
+  lodgedBooks: FourBookCounts,
+  physicalBooks: FourBookCounts
+): BookReconciliationSummary {
+  const meta = getBookMeta(bookType);
+  const rows: BookReconciliationRow[] = [];
+
+  let openingTotalLkr = 0;
+  let issuedTotalLkr = 0;
+  let lodgedTotalLkr = 0;
+  let expectedTotalLkr = 0;
+  let physicalTotalLkr = 0;
+
+  for (const d of meta.denominations) {
+    const k = String(d);
+    const openingCount = Number(openingBooks[bookType]?.[k] ?? 0);
+    const issuedCount = Number(issuedBooks[bookType]?.[k] ?? 0);
+    const lodgedCount = Number(lodgedBooks[bookType]?.[k] ?? 0);
+    const expectedCount = openingCount + lodgedCount - issuedCount;
+    const physicalCount = Number(physicalBooks[bookType]?.[k] ?? 0);
+    const varianceCount = physicalCount - expectedCount;
+
+    const openingLkr = openingCount * d;
+    const issuedLkr = issuedCount * d;
+    const lodgedLkr = lodgedCount * d;
+    const expectedLkr = expectedCount * d;
+    const physicalLkr = physicalCount * d;
+    const varianceLkr = varianceCount * d;
+
+    openingTotalLkr += openingLkr;
+    issuedTotalLkr += issuedLkr;
+    lodgedTotalLkr += lodgedLkr;
+    expectedTotalLkr += expectedLkr;
+    physicalTotalLkr += physicalLkr;
+
+    rows.push({
+      denomination: d,
+      openingCount,
+      issuedCount,
+      lodgedCount,
+      expectedCount,
+      physicalCount,
+      varianceCount,
+      openingLkr,
+      issuedLkr,
+      lodgedLkr,
+      expectedLkr,
+      physicalLkr,
+      varianceLkr,
+    });
+  }
+
+  return {
+    bookType,
+    label: meta.label,
+    rows,
+    openingTotalLkr,
+    issuedTotalLkr,
+    lodgedTotalLkr,
+    expectedTotalLkr,
+    physicalTotalLkr,
+    varianceTotalLkr: physicalTotalLkr - expectedTotalLkr,
+  };
+}
+
+export function getTodayDateStr(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getDayOfWeekName(dateStr: string): string {
+  const parsed = new Date(`${dateStr}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return parsed.toLocaleDateString('en-US', { weekday: 'long' });
+}
+
+export async function generateVerificationHash(payload: {
+  branchCode: string;
+  date: string;
+  expectedClosingTotalLkr: number;
+  physicalCountTotalLkr: number;
+  varianceTotalLkr: number;
+  countedByUid: string;
+  checkerUid: string;
+}): Promise<string> {
+  const canonical = JSON.stringify(payload);
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const buf = new TextEncoder().encode(canonical);
+    const hashBuf = await window.crypto.subtle.digest('SHA-256', buf);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+    return `DCP-${payload.branchCode}-${payload.date.replace(/-/g, '')}-${hex.slice(0, 12)}`;
+  }
+  let h = 2166136261;
+  for (let i = 0; i < canonical.length; i += 1) {
+    h ^= canonical.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `DCP-${payload.branchCode}-${payload.date.replace(/-/g, '')}-${(h >>> 0)
+    .toString(16)
+    .toUpperCase()
+    .padStart(8, '0')}`;
+}
+
+export function formatFirestoreTimestamp(ts: unknown): string {
+  if (!ts) return '—';
+  try {
+    if (typeof ts === 'string') {
+      const d = new Date(ts);
+      return Number.isNaN(d.getTime()) ? ts : d.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
+    }
+    if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as any).toDate === 'function') {
+      return (ts as any).toDate().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
+    }
+    if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
+      return new Date(Number((ts as any).seconds) * 1000).toLocaleString('en-GB', {
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+      });
+    }
+  } catch {
+    return '—';
+  }
+  return '—';
+}

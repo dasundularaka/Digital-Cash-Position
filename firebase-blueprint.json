@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "VaultUser": {
+      "title": "Vault User Profile",
+      "description": "Bank staff profile with role-based dual-control permissions and branch assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "employeeId": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["MAKER", "CHECKER", "ADMIN"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "employeeId", "fullName", "email", "branchCode", "branchName", "role", "active"]
+    },
+    "Branch": {
+      "title": "Bank Branch",
+      "description": "Branch entity captured from institutional directory",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 240 },
+        "telephone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "branchCode", "name"]
+    },
+    "VaultOpeningBalance": {
+      "title": "Branch Vault Opening Balance",
+      "description": "Initial baseline denomination stock across all four vault books for a branch",
+      "type": "object",
+      "properties": {
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "effectiveDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "books": { "type": "object" },
+        "totalLkr": { "type": "number" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchCode", "branchName", "effectiveDate", "books", "totalLkr", "updatedByUid", "updatedByName", "updatedAt"]
+    },
+    "VaultMovement": {
+      "title": "Vault Cash Movement",
+      "description": "Maker-initiated cash issue or lodgement entry awaiting Checker dual-control review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "bookType": { "type": "string", "enum": ["RUNNING_CASH", "NEW_NOTES", "COINS", "SUNDRIES"] },
+        "direction": { "type": "string", "enum": ["ISSUED", "LODGED"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "referenceNo": { "type": "string", "maxLength": 64 },
+        "counterparty": { "type": "string", "maxLength": 120 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "denominations": { "type": "object" },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "makerUid": { "type": "string", "maxLength": 128 },
+        "makerName": { "type": "string", "maxLength": 120 },
+        "makerEmployeeId": { "type": "string", "maxLength": 40 },
+        "checkerUid": { "type": ["string", "null"], "maxLength": 128 },
+        "checkerName": { "type": ["string", "null"], "maxLength": 120 },
+        "checkerEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "rejectionReason": { "type": ["string", "null"], "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": ["string", "null"], "format": "date-time" }
+      },
+      "required": [
+        "id", "branchCode", "branchName", "date", "bookType", "direction",
+        "category", "referenceNo", "counterparty", "denominations", "totalAmount",
+        "status", "makerUid", "makerName", "makerEmployeeId", "createdAt", "updatedAt"
+      ]
+    },
+    "DailyBalance": {
+      "title": "Daily Vault Balance & EOD Sign-Off",
+      "description": "Daily reconciliation across all 4 vault books, physical count, variance, and Checker lock",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["OPEN", "COUNT_SUBMITTED", "CLOSED"] },
+        "openingBooks": { "type": "object" },
+        "approvedIssuedBooks": { "type": "object" },
+        "approvedLodgedBooks": { "type": "object" },
+        "expectedClosingBooks": { "type": "object" },
+        "physicalCountBooks": { "type": "object" },
+        "openingTotalLkr": { "type": "number" },
+        "expectedClosingTotalLkr": { "type": "number" },
+        "physicalCountTotalLkr": { "type": "number" },
+        "varianceTotalLkr": { "type": "number" },
+        "varianceRemarks": { "type": ["string", "null"], "maxLength": 500 },
+        "countedByUid": { "type": ["string", "null"], "maxLength": 128 },
+        "countedByName": { "type": ["string", "null"], "maxLength": 120 },
+        "countedByEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "countedAt": { "type": ["string", "null"], "format": "date-time" },
+        "checkerUid": { "type": ["string", "null"], "maxLength": 128 },
+        "checkerName": { "type": ["string", "null"], "maxLength": 120 },
+        "checkerEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "closedAt": { "type": ["string", "null"], "format": "date-time" },
+        "verificationHash": { "type": ["string", "null"], "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "branchCode", "branchName", "date", "status",
+        "openingBooks", "approvedIssuedBooks", "approvedLodgedBooks",
+        "expectedClosingBooks", "physicalCountBooks",
+        "openingTotalLkr", "expectedClosingTotalLkr", "physicalCountTotalLkr",
+        "varianceTotalLkr", "createdAt", "updatedAt"
+      ]
+    },
+    "VaultAuditLog": {
+      "title": "Immutable Vault Audit Log",
+      "description": "Append-only security and transaction audit trail scoped by branch and date",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "action": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorEmployeeId": { "type": "string", "maxLength": 40 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "targetType": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "amountLkr": { "type": ["number", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branchCode", "date", "action", "actorUid", "actorName", "actorEmployeeId", "actorRole", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/VaultUser" },
+      "description": "Active bank staff directory with dual-control roles (MAKER, CHECKER, ADMIN) and branch assignments"
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Bank branches synchronized with the shared database"
+    },
+    "/vault_openings/{branchCode}": {
+      "schema": { "$ref": "#/entities/VaultOpeningBalance" },
+      "description": "Initial opening cash position for each branch across all 4 books"
+    },
+    "/vault_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/VaultMovement" },
+      "description": "Individual vault cash issues and lodgements subject to Maker-Checker dual control"
+    },
+    "/daily_balances/{balanceId}": {
+      "schema": { "$ref": "#/entities/DailyBalance" },
+      "description": "End-of-day vault balancing, physical counts, variances, and Checker lock status keyed by branchCode_date"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/VaultAuditLog" },
+      "description": "Append-only audit trail for all vault operations"
+    }
+  }
+}
