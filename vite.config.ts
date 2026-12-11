@@ -94,10 +94,10 @@ export default defineConfig(async ({ command, mode }) => {
               includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
               manifest: {
                 id: '/',
-                name: 'Overtime Claim Manager',
-                short_name: 'OT Claim',
+                name: 'Digital Cash Position',
+                short_name: 'Cash Position',
                 description:
-                  'Digitally enter overtime claims, calibrate custom form templates with millimetric precision, and generate print-ready official A4 PDFs.',
+                  'Dual-control LKR bank vault and cash balancing system with real-time denomination tracking, Maker-Checker approvals, and audit-ready EOD registers.',
                 theme_color: '#1e293b',
                 background_color: '#f8fafc',
                 display: 'standalone',

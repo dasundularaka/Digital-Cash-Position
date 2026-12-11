@@ -72,12 +72,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const userRef = doc(db, 'users', user.uid);
     const snap = await getDoc(userRef);
 
+    const emailLower = (user.email || '').toLowerCase().trim();
+
     if (snap.exists()) {
       const raw = snap.data() as Record<string, any>;
       const mapped = mapRawUserToVaultProfile(snap.id, raw, branches);
 
       const needsSync =
         !raw.uid ||
+        !raw.id ||
         !raw.fullName ||
         !raw.employeeId ||
         (Boolean(mapped.branchCode) && raw.branchCode !== mapped.branchCode) ||
@@ -88,6 +91,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (needsSync) {
         const patch: Record<string, any> = {
           uid: mapped.uid,
+          id: user.uid,
           fullName: mapped.fullName,
           employeeId: mapped.employeeId,
           role: mapped.role,
@@ -104,14 +108,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await updateDoc(userRef, patch);
         } catch (syncErr) {
           const rawRole = String(raw.role || '').trim();
-          const alreadyValidInRules =
-            raw.active !== false &&
-            (rawRole === 'MAKER' || rawRole === 'CHECKER' || FIRESTORE_ADMIN_ROLES.has(rawRole));
-          if (!alreadyValidInRules) {
+          const rawIsAdmin = FIRESTORE_ADMIN_ROLES.has(rawRole);
+          const roleMatchesFirestore =
+            mapped.role === 'ADMIN'
+              ? rawIsAdmin || (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified)
+              : rawRole === mapped.role;
+          const rawBranchCode = raw.branchCode ? normalizeBranchCode(raw.branchCode) : '';
+          const branchMatchesFirestore =
+            mapped.role === 'ADMIN' || !mapped.branchCode || rawBranchCode === mapped.branchCode;
+
+          if (raw.active === false || !roleMatchesFirestore || !branchMatchesFirestore) {
+            if (
+              emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
+              !user.emailVerified &&
+              !rawIsAdmin
+            ) {
+              throw new Error(
+                'Your administrator email is not verified under Email/Password sign-in. Click "Continue with Institutional Google Account" so Firestore rules verify your Admin permissions.'
+              );
+            }
             throw new Error(
               formatFirebaseActionError(
                 syncErr,
-                'Could not synchronize your legacy staff record with Vault permissions.'
+                'Could not synchronize your staff role and branch assignment with Firestore security rules.'
               )
             );
           }
@@ -120,8 +139,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       return mapped;
     }
-
-    const emailLower = (user.email || '').toLowerCase().trim();
 
     // Check if an existing database user record exists under a legacy document ID (verified email only)
     if (emailLower && user.emailVerified) {
@@ -284,7 +301,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const fresh = mapRawUserToVaultProfile(snap.id, latestRaw, latestBranches);
             setUserProfile(fresh);
           },
-          () => {}
+          (err) => {
+            setAuthError(formatFirebaseActionError(err, 'Failed to sync your staff profile permissions.'));
+          }
         );
 
         branchesUnsub = onSnapshot(

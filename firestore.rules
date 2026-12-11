@@ -34,14 +34,15 @@ service cloud.firestore {
     }
 
     function isValidTimestampOrStrOrInt(val) {
-      return val == null || val is timestamp || val is int || (val is string && val.size() <= 64);
+      return val == null || val is timestamp || val is int || val is float || (val is string && val.size() <= 64);
     }
 
     function isBootstrapAdminEmail() {
       return isSignedIn()
+        && ('email' in request.auth.token)
         && request.auth.token.email != null
         && request.auth.token.email.lower() == 'dasundularaka@gmail.com'
-        && request.auth.token.email_verified == true;
+        && request.auth.token.get('email_verified', false) == true;
     }
 
     function hasUserDoc() {
@@ -96,9 +97,9 @@ service cloud.firestore {
         && data.email is string && data.email.size() > 0 && data.email.size() <= 160
         && data.role in ['MAKER', 'CHECKER', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'admin', 'Admin', 'user', 'employee', 'staff']
         && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
-        && (!('id' in data) || data.id == null || (data.id is string && data.id.size() > 0 && data.id.size() <= 128))
+        && (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128))
         && (!('employeeId' in data) || data.employeeId == null || (data.employeeId is string && data.employeeId.size() <= 40))
-        && (!('fullName' in data) || data.fullName == null || (data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 120))
+        && (!('fullName' in data) || data.fullName == null || (data.fullName is string && data.fullName.size() <= 120))
         && (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120))
         && (!('branchCode' in data) || data.branchCode == null || data.branchCode == '' || isValidBranchCode(data.branchCode))
         && (!('branchName' in data) || data.branchName == null || (data.branchName is string && data.branchName.size() <= 120))
@@ -307,7 +308,13 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isVaultAdmin());
       allow list: if isVaultAdmin()
-        || (isSignedIn() && request.auth.token.email != null && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower());
+        || (
+          isSignedIn()
+          && ('email' in request.auth.token)
+          && request.auth.token.email != null
+          && request.auth.token.get('email_verified', false) == true
+          && existing().email == request.auth.token.email.lower()
+        );
 
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -321,7 +328,7 @@ service cloud.firestore {
           isVaultAdmin() ||
           (
             request.auth.uid == userId
-            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'fullName', 'employeeId', 'branchCode', 'branchName', 'active', 'role', 'themePreference', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'id', 'fullName', 'name', 'employeeId', 'employeeNumber', 'branchCode', 'branchName', 'branch', 'active', 'role', 'themePreference', 'updatedAt'])
             && existing().get('active', true) != false
             && incoming().get('active', true) == true
             && (

@@ -68,7 +68,7 @@ const TAB_LABELS: Record<VaultTab, string> = {
 };
 
 export const VaultShell: React.FC = () => {
-  const { userProfile, logout, isAdmin } = useAuth();
+  const { currentUser, userProfile, logout, isAdmin } = useAuth();
   const { isDark, updateThemePreferences } = useTheme();
   const isOnline = useOnlineStatus();
 
@@ -421,8 +421,13 @@ export const VaultShell: React.FC = () => {
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
           {syncError && (
-            <div className="no-print p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
-              {syncError}
+            <div className="no-print p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+              <div>{syncError}</div>
+              {syncError.includes('Security Rule Rejection') && !currentUser?.emailVerified && (
+                <div className="text-[11px] opacity-90">
+                  Your current session email is unverified. If signing in as Administrator or migrating a legacy staff account, sign out and use Google Sign-In, or confirm your role and branch assignment in Branch &amp; Users.
+                </div>
+              )}
             </div>
           )}
 
