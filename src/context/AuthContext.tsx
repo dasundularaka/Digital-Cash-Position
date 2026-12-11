@@ -48,6 +48,17 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+const FIRESTORE_ADMIN_ROLES = new Set([
+  'ADMIN',
+  'admin',
+  'Admin',
+  'super_admin',
+  'SUPER_ADMIN',
+  'Super Admin',
+  'superadmin',
+  'SuperAdmin',
+]);
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<VaultUserProfile | null>(null);
@@ -69,10 +80,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         !raw.uid ||
         !raw.fullName ||
         !raw.employeeId ||
-        (Boolean(mapped.branchCode) && !raw.branchCode) ||
+        (Boolean(mapped.branchCode) && raw.branchCode !== mapped.branchCode) ||
         (Boolean(mapped.branchName) && !raw.branchName) ||
-        raw.active === undefined ||
-        (raw.role !== 'MAKER' && raw.role !== 'CHECKER' && raw.role !== 'ADMIN');
+        raw.active !== mapped.active ||
+        raw.role !== mapped.role;
 
       if (needsSync) {
         const patch: Record<string, any> = {
@@ -89,7 +100,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mapped.branchName) {
           patch.branchName = mapped.branchName;
         }
-        await updateDoc(userRef, patch).catch(() => {});
+        try {
+          await updateDoc(userRef, patch);
+        } catch (syncErr) {
+          const rawRole = String(raw.role || '').trim();
+          const alreadyValidInRules =
+            raw.active !== false &&
+            (rawRole === 'MAKER' || rawRole === 'CHECKER' || FIRESTORE_ADMIN_ROLES.has(rawRole));
+          if (!alreadyValidInRules) {
+            throw new Error(
+              formatFirebaseActionError(
+                syncErr,
+                'Could not synchronize your legacy staff record with Vault permissions.'
+              )
+            );
+          }
+        }
       }
 
       return mapped;
@@ -99,43 +125,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Check if an existing database user record exists under a legacy document ID (verified email only)
     if (emailLower && user.emailVerified) {
+      let emailMatches;
       try {
-        const emailMatches = await getDocs(
+        emailMatches = await getDocs(
           query(collection(db, 'users'), where('email', '==', emailLower), limit(1))
         );
-        if (!emailMatches.empty) {
-          const legacyDoc = emailMatches.docs[0];
-          const legacyRaw = legacyDoc.data() as Record<string, any>;
-          const mapped = mapRawUserToVaultProfile(user.uid, { ...legacyRaw, uid: user.uid }, branches);
-
-          const syncPayload: Record<string, any> = {
-            ...legacyRaw,
-            uid: user.uid,
-            id: user.uid,
-            email: emailLower,
-            fullName: mapped.fullName,
-            employeeId: mapped.employeeId,
-            role: mapped.role,
-            active: mapped.active,
-            updatedAt: new Date().toISOString(),
-          };
-          if (mapped.branchCode) {
-            syncPayload.branchCode = mapped.branchCode;
-          }
-          if (mapped.branchName) {
-            syncPayload.branchName = mapped.branchName;
-          }
-
-          await setDoc(userRef, syncPayload, { merge: true }).catch(() => {});
-          return mapped;
-        }
       } catch {
-        // Ignore if query blocked by security rules
+        emailMatches = null;
+      }
+
+      if (emailMatches && !emailMatches.empty) {
+        const legacyDoc = emailMatches.docs[0];
+        const legacyRaw = legacyDoc.data() as Record<string, any>;
+        const mapped = mapRawUserToVaultProfile(user.uid, { ...legacyRaw, uid: user.uid }, branches);
+        const nowIso = new Date().toISOString();
+
+        const syncPayload: Record<string, any> = {
+          uid: user.uid,
+          id: user.uid,
+          email: emailLower,
+          fullName: mapped.fullName,
+          name: mapped.fullName,
+          employeeId: mapped.employeeId,
+          employeeNumber: mapped.employeeId,
+          role: mapped.role,
+          active: mapped.active,
+          createdAt: typeof legacyRaw.createdAt === 'string' ? legacyRaw.createdAt : nowIso,
+          updatedAt: nowIso,
+        };
+        if (mapped.branchCode) {
+          syncPayload.branchCode = mapped.branchCode;
+        }
+        if (mapped.branchName) {
+          syncPayload.branchName = mapped.branchName;
+          syncPayload.branch = mapped.branchName;
+        }
+
+        try {
+          await setDoc(userRef, syncPayload, { merge: true });
+          return mapped;
+        } catch {
+          throw new Error(
+            'Your staff profile exists under an older record ID. Ask a Vault Administrator to link or re-provision your account under Branch & Users.'
+          );
+        }
       }
     }
 
     // Bootstrap designated database owner email on initial sign-in
     if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+      if (!user.emailVerified) {
+        throw new Error(
+          'Your administrator email is not verified on Email/Password. Sign in with Google to verify and initialize your Vault Administrator record.'
+        );
+      }
       const defaultBranch = branches[0];
       const nowIso = new Date().toISOString();
       const resolvedBranchCode = defaultBranch ? normalizeBranchCode(defaultBranch.branchCode) : '';
@@ -263,6 +306,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           () => {}
         );
       } catch (err) {
+        await fbSignOut(auth).catch(() => {});
+        setCurrentUser(null);
+        setUserProfile(null);
         const msg = formatFirebaseActionError(err, 'Failed to load user profile.');
         setAuthError(msg);
         setLoading(false);

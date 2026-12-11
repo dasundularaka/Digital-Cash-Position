@@ -54,7 +54,7 @@ export const ToastBar: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="no-print fixed top-3 right-3 left-3 sm:left-auto sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"
+      className="no-print fixed bottom-3 right-3 left-3 sm:top-4 sm:bottom-auto sm:left-auto sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"
     >
       {items.map((item) => {
         const toneClasses =

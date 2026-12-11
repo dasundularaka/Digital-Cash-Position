@@ -89,10 +89,16 @@ export function mapRawUserToVaultProfile(
   let branchCode = raw.branchCode ? normalizeBranchCode(raw.branchCode) : '';
   let branchName = rawBranchName;
 
-  if (!branchCode && rawBranchName && branches.length > 0) {
-    const matched = branches.find(
-      (b) => b.name.toLowerCase().trim() === rawBranchName.toLowerCase().trim()
-    );
+  if (!branchCode && branches.length > 0) {
+    const rawLower = rawBranchName.toLowerCase().trim();
+    const matched = branches.find((b) => {
+      const bNameLower = b.name.toLowerCase().trim();
+      const bCodeLower = b.branchCode.toLowerCase().trim();
+      return (
+        (rawLower && (bNameLower === rawLower || bCodeLower === rawLower || rawLower.startsWith(`${bCodeLower} `))) ||
+        (raw.branchId && b.id === String(raw.branchId))
+      );
+    });
     if (matched?.branchCode) {
       branchCode = normalizeBranchCode(matched.branchCode);
       branchName = matched.name;
@@ -106,18 +112,16 @@ export function mapRawUserToVaultProfile(
     }
   }
 
-  if (!branchCode && branches.length > 0) {
-    branchCode = branches[0].branchCode;
-    branchName = branchName || branches[0].name;
-  }
-
   let role: VaultRole = 'MAKER';
   const rawRole = String(raw.role || '').trim();
+  const rawRoleLower = rawRole.toLowerCase();
   if (rawRole === 'MAKER' || rawRole === 'CHECKER' || rawRole === 'ADMIN') {
     role = rawRole;
   } else if (
-    rawRole === 'super_admin' ||
-    rawRole === 'admin' ||
+    rawRoleLower === 'super_admin' ||
+    rawRoleLower === 'super admin' ||
+    rawRoleLower === 'superadmin' ||
+    rawRoleLower === 'admin' ||
     email === 'dasundularaka@gmail.com'
   ) {
     role = 'ADMIN';

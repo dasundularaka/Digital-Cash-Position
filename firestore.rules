@@ -33,8 +33,8 @@ service cloud.firestore {
       return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
-    function isValidTimestampOrStr(val) {
-      return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
+    function isValidTimestampOrStrOrInt(val) {
+      return val == null || val is timestamp || val is int || (val is string && val.size() <= 64);
     }
 
     function isBootstrapAdminEmail() {
@@ -53,7 +53,7 @@ service cloud.firestore {
     }
 
     function isActiveUser() {
-      return hasUserDoc() && myUserData().get('active', true) == true;
+      return hasUserDoc() && myUserData().get('active', true) != false;
     }
 
     function myVaultRole() {
@@ -63,15 +63,13 @@ service cloud.firestore {
     function isVaultAdmin() {
       return isBootstrapAdminEmail() || (
         isActiveUser() && (
-          myVaultRole() == 'ADMIN' ||
-          myVaultRole() == 'super_admin' ||
-          myVaultRole() == 'admin'
+          myVaultRole() in ['ADMIN', 'admin', 'Admin', 'super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'SuperAdmin']
         )
       );
     }
 
     function isBranchUser(branchCode) {
-      return isActiveUser() && myUserData().get('branchCode', '') == branchCode;
+      return isActiveUser() && branchCode != '' && myUserData().get('branchCode', '') == branchCode;
     }
 
     function isMakerForBranch(branchCode) {
@@ -96,18 +94,22 @@ service cloud.firestore {
     function isValidUserPayload(data) {
       return data.keys().hasAll(['email', 'role'])
         && data.email is string && data.email.size() > 0 && data.email.size() <= 160
-        && data.role in ['MAKER', 'CHECKER', 'ADMIN', 'super_admin', 'admin', 'user']
-        && (!('uid' in data) || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
-        && (!('id' in data) || (data.id is string && data.id.size() > 0 && data.id.size() <= 128))
-        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 40))
-        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 120))
-        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
-        && (!('branchCode' in data) || isValidBranchCode(data.branchCode))
-        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120))
-        && (!('branch' in data) || (data.branch is string && data.branch.size() <= 120))
-        && (!('active' in data) || (data.active is bool))
-        && (!('createdAt' in data) || isValidTimestampOrStr(data.createdAt))
-        && (!('updatedAt' in data) || isValidTimestampOrStr(data.updatedAt));
+        && data.role in ['MAKER', 'CHECKER', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'admin', 'Admin', 'user', 'employee', 'staff']
+        && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
+        && (!('id' in data) || data.id == null || (data.id is string && data.id.size() > 0 && data.id.size() <= 128))
+        && (!('employeeId' in data) || data.employeeId == null || (data.employeeId is string && data.employeeId.size() <= 40))
+        && (!('fullName' in data) || data.fullName == null || (data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 120))
+        && (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120))
+        && (!('branchCode' in data) || data.branchCode == null || data.branchCode == '' || isValidBranchCode(data.branchCode))
+        && (!('branchName' in data) || data.branchName == null || (data.branchName is string && data.branchName.size() <= 120))
+        && (!('branch' in data) || data.branch == null || (data.branch is string && data.branch.size() <= 120))
+        && (!('active' in data) || data.active == null || (data.active is bool))
+        && (!('createdAt' in data) || isValidTimestampOrStrOrInt(data.createdAt))
+        && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
+    }
+
+    function isValidTimestampOrStr(val) {
+      return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
     }
 
     function isValidBranchPayload(data) {
@@ -320,11 +322,12 @@ service cloud.firestore {
           (
             request.auth.uid == userId
             && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'fullName', 'employeeId', 'branchCode', 'branchName', 'active', 'role', 'themePreference', 'updatedAt'])
-            && incoming().get('active', true) == existing().get('active', true)
+            && existing().get('active', true) != false
+            && incoming().get('active', true) == true
             && (
               incoming().role == existing().role ||
-              (existing().role in ['super_admin', 'admin'] && incoming().role == 'ADMIN') ||
-              (existing().role == 'user' && incoming().role == 'MAKER')
+              (existing().role in ['super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'SuperAdmin', 'admin', 'Admin'] && incoming().role == 'ADMIN') ||
+              (existing().role in ['user', 'employee', 'staff'] && incoming().role == 'MAKER')
             )
           )
         );
@@ -334,7 +337,7 @@ service cloud.firestore {
 
     // Branch initial opening balances
     match /vault_openings/{branchCode} {
-      allow get: if isValidBranchCode(branchCode) && (isBranchUser(branchCode) || isVaultAdmin());
+      allow get: if isValidBranchCode(branchCode) && (isVaultAdmin() || isBranchUser(branchCode));
       allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
       allow create, update: if isSignedIn()
         && isValidBranchCode(branchCode)
@@ -347,8 +350,8 @@ service cloud.firestore {
 
     // Dual-Control Vault Cash Movements (strict Maker-Checker enforcement)
     match /vault_movements/{movementId} {
-      allow get: if isValidId(movementId) && (isBranchUser(existing().branchCode) || isVaultAdmin());
-      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+      allow get: if isValidId(movementId) && (isVaultAdmin() || isBranchUser(existing().branchCode));
+      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
 
       // Only active MAKER in the branch can create PENDING movements on an open day
       allow create: if isSignedIn()
@@ -404,7 +407,7 @@ service cloud.firestore {
           balanceId[0 : balanceId.size() - 11] == myUserData().get('branchCode', '')
         )
       );
-      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
 
       // Maker saves physical vault count (OPEN or COUNT_SUBMITTED)
       allow create: if isSignedIn()
@@ -452,8 +455,8 @@ service cloud.firestore {
 
     // Append-only Audit Trail
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && (isBranchUser(existing().branchCode) || isVaultAdmin());
-      allow list: if (isActiveUser() && existing().branchCode == myUserData().get('branchCode', '')) || isVaultAdmin();
+      allow get: if isValidId(logId) && (isVaultAdmin() || isBranchUser(existing().branchCode));
+      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
       allow create: if isSignedIn()
         && isValidId(logId)
         && isValidAuditLog(incoming())

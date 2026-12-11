@@ -76,6 +76,7 @@ export const VaultShell: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr);
   const [branches, setBranches] = useState<VaultBranch[]>([]);
+  const [branchesLoaded, setBranchesLoaded] = useState(false);
   const [adminBranchCode, setAdminBranchCode] = useState<string>('');
 
   const [movements, setMovements] = useState<VaultMovement[]>([]);
@@ -113,18 +114,23 @@ export const VaultShell: React.FC = () => {
     const unsub = subscribeToBranches(
       (list) => {
         setBranches(list);
+        setBranchesLoaded(true);
       },
-      (err) => setSyncError(err)
+      (err) => {
+        setSyncError(err);
+        setBranchesLoaded(true);
+      }
     );
     return () => unsub();
   }, []);
 
   // Load opening balance when branch, date, or opening doc changes
   const refreshOpening = useCallback(async () => {
+    if (!branchesLoaded && isAdmin) return;
     const res = await fetchEffectiveOpeningBalance(activeBranchCode, selectedDate);
     setOpeningBooks(res.books);
     setOpeningSourceLabel(res.sourceLabel);
-  }, [activeBranchCode, selectedDate]);
+  }, [activeBranchCode, selectedDate, branchesLoaded, isAdmin]);
 
   useEffect(() => {
     void refreshOpening();
@@ -132,6 +138,7 @@ export const VaultShell: React.FC = () => {
 
   // Real-time listeners for movements, daily balance, and opening stock scoped strictly by branchCode + date
   useEffect(() => {
+    if (!branchesLoaded && isAdmin) return;
     setSyncError(null);
     const unsubMovements = subscribeToBranchMovements(
       activeBranchCode,
@@ -153,7 +160,7 @@ export const VaultShell: React.FC = () => {
       unsubBalance();
       unsubOpening();
     };
-  }, [activeBranchCode, selectedDate]);
+  }, [activeBranchCode, selectedDate, branchesLoaded, isAdmin]);
 
   // If the day is CLOSED, use the frozen openingBooks snapshot from dailyBalance; otherwise use carried-forward opening
   const effectiveOpeningBooks = useMemo(() => {
@@ -353,12 +360,12 @@ export const VaultShell: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Compact Top Bar */}
-        <header className="no-print sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="no-print sticky top-0 z-30 min-h-14 py-2 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-4 h-4" />
@@ -379,7 +386,7 @@ export const VaultShell: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
             {!isOnline && (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
                 <WifiOff className="w-3 h-3" />
@@ -392,7 +399,7 @@ export const VaultShell: React.FC = () => {
                 aria-label="Switch branch view"
                 value={activeBranchCode}
                 onChange={(e) => setAdminBranchCode(e.target.value)}
-                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[140px] sm:max-w-none"
+                className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[135px] sm:max-w-[240px]"
               >
                 {branches.map((b) => (
                   <option key={b.id} value={b.branchCode}>
@@ -407,7 +414,7 @@ export const VaultShell: React.FC = () => {
               aria-label="Business date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value || getTodayDateStr())}
-              className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 shrink-0"
             />
           </div>
         </header>
