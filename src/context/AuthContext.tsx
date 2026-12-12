@@ -19,7 +19,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../firebase/config';
-import { VaultBranch, VaultUserProfile } from '../types/vault';
+import { VaultBranch, VaultRole, VaultUserProfile } from '../types/vault';
 import {
   appendVaultAuditLog,
   fetchBranchesOnce,
@@ -27,7 +27,7 @@ import {
   mapRawUserToVaultProfile,
   normalizeBranchCode,
 } from '../services/vaultService';
-import { getTodayDateStr } from '../utils/vaultMath';
+import { getRoleLabel, getTodayDateStr } from '../utils/vaultMath';
 import { showIslandError, showIslandSuccess } from '../utils/dynamicIslandBus';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'dasundularaka@gmail.com';
@@ -35,33 +35,44 @@ export const BOOTSTRAP_ADMIN_EMAIL = 'dasundularaka@gmail.com';
 interface AuthContextValue {
   currentUser: FirebaseUser | null;
   userProfile: VaultUserProfile | null;
+  actingProfile: VaultUserProfile | null;
   loading: boolean;
   authError: string | null;
   clearAuthError: () => void;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
+  viewAsRole: VaultRole | null;
+  setViewAsRole: (role: VaultRole | null) => void;
+  effectiveRole: VaultRole | null;
+  isSuperAdmin: boolean;
   isAdmin: boolean;
-  isMaker: boolean;
-  isChecker: boolean;
+  isManager: boolean;
+  isSupervisor: boolean;
+  isUser: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-const FIRESTORE_ADMIN_ROLES = new Set([
-  'ADMIN',
-  'admin',
-  'Admin',
-  'super_admin',
+const FIRESTORE_SUPER_ADMIN_ROLES = new Set([
   'SUPER_ADMIN',
+  'super_admin',
   'Super Admin',
   'superadmin',
   'SuperAdmin',
 ]);
 
+const FIRESTORE_ADMIN_ROLES = new Set([
+  'ADMIN',
+  'admin',
+  'Admin',
+  ...FIRESTORE_SUPER_ADMIN_ROLES,
+]);
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<VaultUserProfile | null>(null);
+  const [viewAsRole, setViewAsRoleState] = useState<VaultRole | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -116,23 +127,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await updateDoc(userRef, patch);
         } catch (syncErr) {
           const rawRole = String(raw.role || '').trim();
+          const rawIsSuperAdmin = FIRESTORE_SUPER_ADMIN_ROLES.has(rawRole);
           const rawIsAdmin = FIRESTORE_ADMIN_ROLES.has(rawRole);
           const roleMatchesFirestore =
-            mapped.role === 'ADMIN'
-              ? rawIsAdmin || (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified)
+            mapped.role === 'SUPER_ADMIN'
+              ? rawIsSuperAdmin || (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified)
+              : mapped.role === 'ADMIN'
+              ? rawIsAdmin
               : rawRole === mapped.role;
           const rawBranchCode = raw.branchCode ? normalizeBranchCode(raw.branchCode) : '';
           const branchMatchesFirestore =
-            mapped.role === 'ADMIN' || !mapped.branchCode || rawBranchCode === mapped.branchCode;
+            mapped.role === 'ADMIN' ||
+            mapped.role === 'SUPER_ADMIN' ||
+            !mapped.branchCode ||
+            rawBranchCode === mapped.branchCode;
 
           if (raw.active === false || !roleMatchesFirestore || !branchMatchesFirestore) {
             if (
               emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
               !user.emailVerified &&
-              !rawIsAdmin
+              !rawIsSuperAdmin
             ) {
               throw new Error(
-                'Your administrator email is not verified under Email/Password sign-in. Click "Continue with Institutional Google Account" so Firestore rules verify your Admin permissions.'
+                'Your Super Admin email is not verified under Email/Password sign-in. Click "Continue with Google" so Firestore rules verify your System Owner permissions.'
               );
             }
             throw new Error(
@@ -191,17 +208,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return mapped;
         } catch {
           throw new Error(
-            'Your staff profile exists under an older record ID. Ask a Vault Administrator to link or re-provision your account under Branch & Users.'
+            'Your staff profile exists under an older record ID. Ask an Admin or Super Admin to link or re-provision your account under Branch & Users.'
           );
         }
       }
     }
 
-    // Bootstrap designated database owner email on initial sign-in
+    // Bootstrap designated System Owner (Super Admin) on initial verified sign-in
     if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
       if (!user.emailVerified) {
         throw new Error(
-          'Your administrator email is not verified on Email/Password. Sign in with Google to verify and initialize your Vault Administrator record.'
+          'Your Super Admin email is not verified on Email/Password. Sign in with Google to verify and initialize your System Owner record.'
         );
       }
       const defaultBranch = branches[0];
@@ -209,31 +226,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const resolvedBranchCode = defaultBranch ? normalizeBranchCode(defaultBranch.branchCode) : '';
       const resolvedBranchName = defaultBranch?.name || '';
 
-      const adminProfile: VaultUserProfile = {
+      const superAdminProfile: VaultUserProfile = {
         uid: user.uid,
-        employeeId: 'ADMIN-01',
-        fullName: user.displayName || 'Vault Administrator',
+        employeeId: 'OWNER-01',
+        fullName: user.displayName || 'System Owner',
         email: emailLower,
         branchCode: resolvedBranchCode,
         branchName: resolvedBranchName,
-        role: 'ADMIN',
+        role: 'SUPER_ADMIN',
         active: true,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
       const firestorePayload: Record<string, any> = {
-        uid: adminProfile.uid,
+        uid: superAdminProfile.uid,
         id: user.uid,
-        employeeId: adminProfile.employeeId,
-        employeeNumber: adminProfile.employeeId,
-        fullName: adminProfile.fullName,
-        name: adminProfile.fullName,
-        email: adminProfile.email,
-        role: adminProfile.role,
-        active: adminProfile.active,
-        createdAt: adminProfile.createdAt,
-        updatedAt: adminProfile.updatedAt,
+        employeeId: superAdminProfile.employeeId,
+        employeeNumber: superAdminProfile.employeeId,
+        fullName: superAdminProfile.fullName,
+        name: superAdminProfile.fullName,
+        email: superAdminProfile.email,
+        role: superAdminProfile.role,
+        active: superAdminProfile.active,
+        createdAt: superAdminProfile.createdAt,
+        updatedAt: superAdminProfile.updatedAt,
       };
       if (resolvedBranchCode) {
         firestorePayload.branchCode = resolvedBranchCode;
@@ -244,7 +261,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       await setDoc(userRef, firestorePayload);
-      return adminProfile;
+      return superAdminProfile;
     }
 
     return null;
@@ -267,6 +284,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!user) {
         setCurrentUser(null);
         setUserProfile(null);
+        setViewAsRoleState(null);
         setLoading(false);
         return;
       }
@@ -277,8 +295,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await fbSignOut(auth).catch(() => {});
           setCurrentUser(null);
           setUserProfile(null);
+          setViewAsRoleState(null);
           setAuthError(
-            'Account is not registered in the branch staff directory. Contact your Administrator for access.'
+            'Account is not registered in the branch staff directory. Contact an Admin or Super Admin for access.'
           );
           setLoading(false);
           return;
@@ -288,7 +307,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await fbSignOut(auth).catch(() => {});
           setCurrentUser(null);
           setUserProfile(null);
-          setAuthError('Your account has been deactivated by an Administrator.');
+          setViewAsRoleState(null);
+          setAuthError('Your account has been suspended by an Administrator.');
           setLoading(false);
           return;
         }
@@ -312,6 +332,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               docId: snap.id,
             };
             setUserProfile(fresh);
+            if (fresh.role !== 'SUPER_ADMIN') {
+              setViewAsRoleState(null);
+            }
           },
           (err) => {
             setAuthError(formatFirebaseActionError(err, 'Failed to sync your staff profile permissions.'));
@@ -344,6 +367,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await fbSignOut(auth).catch(() => {});
         setCurrentUser(null);
         setUserProfile(null);
+        setViewAsRoleState(null);
         const msg = formatFirebaseActionError(err, 'Failed to load user profile.');
         setAuthError(msg);
         setLoading(false);
@@ -364,7 +388,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const profile = await syncOrFetchProfile(cred.user);
       if (!profile) {
         await fbSignOut(auth).catch(() => {});
-        throw new Error('No staff profile found in the database for this account. Contact an Administrator.');
+        throw new Error('No staff profile found in the database for this account. Contact an Admin.');
       }
       if (!profile.active) {
         await fbSignOut(auth).catch(() => {});
@@ -372,18 +396,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setCurrentUser(cred.user);
       setUserProfile(profile);
-      if (profile.branchCode) {
-        void appendVaultAuditLog({
-          branchCode: profile.branchCode,
-          date: getTodayDateStr(),
-          action: 'USER_LOGIN',
-          actor: profile,
-          targetType: 'auth',
-          targetId: profile.uid,
-          summary: `Signed in via Email/Password (${profile.role})`,
-        });
-      }
-      showIslandSuccess(`Signed in as ${profile.fullName} (${profile.role})`, 'Authenticated');
+      setViewAsRoleState(null);
+      void appendVaultAuditLog({
+        branchCode: profile.branchCode || 'SYSTEM',
+        date: getTodayDateStr(),
+        action: 'USER_LOGIN',
+        actor: profile,
+        targetType: 'auth',
+        targetId: profile.uid,
+        summary: `Signed in via Email/Password as ${getRoleLabel(profile.role)} (${profile.email})`,
+      });
+      showIslandSuccess(
+        `Signed in as ${profile.fullName} (${getRoleLabel(profile.role)})`,
+        'Authenticated'
+      );
     } catch (error) {
       const msg = formatFirebaseActionError(error, 'Invalid email or password.');
       setAuthError(msg);
@@ -407,18 +433,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setCurrentUser(cred.user);
       setUserProfile(profile);
-      if (profile.branchCode) {
-        void appendVaultAuditLog({
-          branchCode: profile.branchCode,
-          date: getTodayDateStr(),
-          action: 'USER_LOGIN',
-          actor: profile,
-          targetType: 'auth',
-          targetId: profile.uid,
-          summary: `Signed in via Google (${profile.role})`,
-        });
-      }
-      showIslandSuccess(`Signed in as ${profile.fullName} (${profile.role})`, 'Authenticated');
+      setViewAsRoleState(null);
+      void appendVaultAuditLog({
+        branchCode: profile.branchCode || 'SYSTEM',
+        date: getTodayDateStr(),
+        action: 'USER_LOGIN',
+        actor: profile,
+        targetType: 'auth',
+        targetId: profile.uid,
+        summary: `Signed in via Google as ${getRoleLabel(profile.role)} (${profile.email})`,
+      });
+      showIslandSuccess(
+        `Signed in as ${profile.fullName} (${getRoleLabel(profile.role)})`,
+        'Authenticated'
+      );
     } catch (error) {
       const msg = formatFirebaseActionError(error, 'Google sign-in failed.');
       setAuthError(msg);
@@ -428,27 +456,87 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    if (userProfile) {
+      await appendVaultAuditLog({
+        branchCode: userProfile.branchCode || 'SYSTEM',
+        date: getTodayDateStr(),
+        action: 'USER_LOGOUT',
+        actor: {
+          ...userProfile,
+          role:
+            userProfile.role === 'SUPER_ADMIN' && viewAsRole ? viewAsRole : userProfile.role,
+          actualRole: userProfile.role,
+        },
+        targetType: 'auth',
+        targetId: userProfile.uid,
+        summary: `Signed out (${userProfile.email})`,
+      }).catch(() => {});
+    }
     await fbSignOut(auth).catch(() => {});
     setCurrentUser(null);
     setUserProfile(null);
+    setViewAsRoleState(null);
   };
 
-  const role = userProfile?.role;
+  const setViewAsRole = (role: VaultRole | null) => {
+    if (!userProfile || userProfile.role !== 'SUPER_ADMIN') {
+      setViewAsRoleState(null);
+      return;
+    }
+    const nextRole = role === 'SUPER_ADMIN' ? null : role;
+    setViewAsRoleState(nextRole);
+    const activeTargetRole = nextRole || 'SUPER_ADMIN';
+    void appendVaultAuditLog({
+      branchCode: userProfile.branchCode || 'SYSTEM',
+      date: getTodayDateStr(),
+      action: 'VIEW_AS_SWITCHED',
+      actor: {
+        ...userProfile,
+        role: activeTargetRole,
+        actualRole: 'SUPER_ADMIN',
+      },
+      targetType: 'auth',
+      targetId: userProfile.uid,
+      summary: `Super Admin switched View-As context to ${getRoleLabel(activeTargetRole)} (DB role unchanged)`,
+    });
+  };
+
+  const isSuperAdmin = userProfile?.role === 'SUPER_ADMIN';
+  const effectiveRole: VaultRole | null = userProfile
+    ? isSuperAdmin && viewAsRole
+      ? viewAsRole
+      : userProfile.role
+    : null;
+
+  const actingProfile: VaultUserProfile | null =
+    userProfile && effectiveRole
+      ? {
+          ...userProfile,
+          role: effectiveRole,
+          actualRole: userProfile.role,
+        }
+      : null;
 
   return (
     <AuthContext.Provider
       value={{
         currentUser,
         userProfile,
+        actingProfile,
         loading,
         authError,
         clearAuthError,
         loginWithEmail,
         loginWithGoogle,
         logout,
-        isAdmin: role === 'ADMIN',
-        isMaker: role === 'MAKER',
-        isChecker: role === 'CHECKER',
+        viewAsRole,
+        setViewAsRole,
+        effectiveRole,
+        isSuperAdmin,
+        isAdmin: effectiveRole === 'ADMIN' || effectiveRole === 'SUPER_ADMIN',
+        isManager: effectiveRole === 'MANAGER',
+        isSupervisor: effectiveRole === 'SUPERVISOR',
+        isUser: effectiveRole === 'USER',
       }}
     >
       {children}

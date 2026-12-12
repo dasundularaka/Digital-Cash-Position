@@ -40,12 +40,22 @@ import {
   createEmptyFourBookCounts,
   generateVerificationHash,
   getBookMeta,
+  getRoleLabel,
   getTodayDateStr,
   normalizeDenominationCounts,
   normalizeFourBookCounts,
 } from '../utils/vaultMath';
 import { sanitizeFirestoreData } from '../utils/firestoreUtils';
 import { showIslandError, showIslandSuccess, showIslandWarning } from '../utils/dynamicIslandBus';
+
+export const SYSTEM_OWNER_EMAIL = 'dasundularaka@gmail.com';
+
+export function isActorSuperAdmin(actor: VaultUserProfile): boolean {
+  return (
+    (actor.actualRole || actor.role) === 'SUPER_ADMIN' ||
+    actor.email.toLowerCase().trim() === SYSTEM_OWNER_EMAIL
+  );
+}
 
 export function formatFirebaseActionError(
   error: unknown,
@@ -117,19 +127,33 @@ export function mapRawUserToVaultProfile(
     }
   }
 
-  let role: VaultRole = 'MAKER';
+  let role: VaultRole = 'USER';
   const rawRole = String(raw.role || '').trim();
   const rawRoleLower = rawRole.toLowerCase();
-  if (rawRole === 'MAKER' || rawRole === 'CHECKER' || rawRole === 'ADMIN') {
-    role = rawRole;
-  } else if (
+
+  if (
+    email === SYSTEM_OWNER_EMAIL ||
+    rawRole === 'SUPER_ADMIN' ||
     rawRoleLower === 'super_admin' ||
     rawRoleLower === 'super admin' ||
-    rawRoleLower === 'superadmin' ||
-    rawRoleLower === 'admin' ||
-    email === 'dasundularaka@gmail.com'
+    rawRoleLower === 'superadmin'
   ) {
+    role = 'SUPER_ADMIN';
+  } else if (rawRole === 'ADMIN' || rawRoleLower === 'admin') {
     role = 'ADMIN';
+  } else if (rawRole === 'MANAGER' || rawRoleLower === 'manager' || rawRole === 'CHECKER' || rawRoleLower === 'checker') {
+    role = 'MANAGER';
+  } else if (rawRole === 'SUPERVISOR' || rawRoleLower === 'supervisor') {
+    role = 'SUPERVISOR';
+  } else if (
+    rawRole === 'USER' ||
+    rawRole === 'MAKER' ||
+    rawRoleLower === 'user' ||
+    rawRoleLower === 'maker' ||
+    rawRoleLower === 'employee' ||
+    rawRoleLower === 'staff'
+  ) {
+    role = 'USER';
   }
 
   return {
@@ -159,17 +183,22 @@ export async function appendVaultAuditLog(params: {
   summary: string;
   amountLkr?: number | null;
 }): Promise<void> {
-  if (!params.branchCode) return;
+  const safeBranch = normalizeBranchCode(params.branchCode) || 'SYSTEM';
   const id = makeDocId('aud');
+  const actualRole = params.actor.actualRole || params.actor.role;
+  const actedAsRole = params.actor.role;
+
   const payload = sanitizeFirestoreData({
     id,
-    branchCode: normalizeBranchCode(params.branchCode),
+    branchCode: safeBranch,
     date: params.date || getTodayDateStr(),
     action: params.action,
     actorUid: params.actor.uid,
     actorName: params.actor.fullName,
     actorEmployeeId: params.actor.employeeId,
-    actorRole: params.actor.role,
+    actorEmail: params.actor.email || '',
+    actorRole: actualRole,
+    actedAsRole,
     targetType: params.targetType,
     targetId: params.targetId,
     summary: params.summary.slice(0, 480),
@@ -349,15 +378,18 @@ export function subscribeToBranchAuditLogs(
     onData([]);
     return () => {};
   }
-  const constraints = dateFilter
-    ? [
-        where('branchCode', '==', branchCode),
-        where('date', '==', dateFilter),
-        limit(200),
-      ]
-    : [where('branchCode', '==', branchCode), limit(200)];
 
-  const q = query(collection(db, 'audit_logs'), ...constraints);
+  let q;
+  if (branchCode === 'ALL') {
+    q = dateFilter
+      ? query(collection(db, 'audit_logs'), where('date', '==', dateFilter), limit(250))
+      : query(collection(db, 'audit_logs'), limit(250));
+  } else {
+    const constraints = dateFilter
+      ? [where('branchCode', '==', branchCode), where('date', '==', dateFilter), limit(200)]
+      : [where('branchCode', '==', branchCode), limit(200)];
+    q = query(collection(db, 'audit_logs'), ...constraints);
+  }
 
   return onSnapshot(
     q,
@@ -489,7 +521,7 @@ export async function saveBranchOpeningBalance(params: {
       actor: params.actor,
       targetType: 'vault_opening',
       targetId: params.branchCode,
-      summary: `Set baseline opening vault stock for ${params.branchCode}`,
+      summary: `Set baseline opening vault stock for ${params.branchCode} (as ${getRoleLabel(params.actor.role)})`,
       amountLkr: totalLkr,
     });
 
@@ -535,9 +567,17 @@ export async function createVaultMovement(params: {
     makerUid: params.actor.uid,
     makerName: params.actor.fullName,
     makerEmployeeId: params.actor.employeeId,
+    makerEmail: params.actor.email,
+    makerRole: params.actor.actualRole || params.actor.role,
+    actedAsRole: params.actor.role,
+    supervisorUid: null,
+    supervisorName: null,
+    supervisorEmployeeId: null,
+    recommendedAt: null,
     checkerUid: null,
     checkerName: null,
     checkerEmployeeId: null,
+    rejectedByRole: null,
     rejectionReason: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -549,16 +589,16 @@ export async function createVaultMovement(params: {
     await appendVaultAuditLog({
       branchCode: params.actor.branchCode,
       date: params.date,
-      action: 'MOVEMENT_CREATED',
+      action: 'MOVEMENT_SUBMITTED',
       actor: params.actor,
       targetType: 'vault_movement',
       targetId: id,
-      summary: `${params.direction} ${getBookMeta(params.bookType).shortLabel} (${params.referenceNo}) submitted for Checker approval`,
+      summary: `${params.direction} ${getBookMeta(params.bookType).shortLabel} (${params.referenceNo}) submitted for Supervisor recommendation`,
       amountLkr: totalAmount,
     });
     showIslandSuccess(
-      `${params.direction} movement (${params.referenceNo}) queued for Checker approval.`,
-      'Submitted to Checker'
+      `${params.direction} movement (${params.referenceNo}) submitted for Supervisor recommendation.`,
+      'Submitted to Supervisor'
     );
     return movement;
   } catch (error) {
@@ -568,13 +608,67 @@ export async function createVaultMovement(params: {
   }
 }
 
+export async function recommendVaultMovement(params: {
+  movement: VaultMovement;
+  supervisor: VaultUserProfile;
+}): Promise<void> {
+  const { movement, supervisor } = params;
+  const superAdminOverride = isActorSuperAdmin(supervisor);
+
+  if (movement.status !== 'PENDING') {
+    throw new Error('Only PENDING movements can be recommended.');
+  }
+  if (!superAdminOverride && movement.makerUid === supervisor.uid) {
+    const msg = 'Dual Control Violation: You cannot recommend your own submitted movement.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `vault_movements/${movement.id}`;
+  try {
+    await updateDoc(doc(db, 'vault_movements', movement.id), {
+      status: 'RECOMMENDED',
+      supervisorUid: supervisor.uid,
+      supervisorName: supervisor.fullName,
+      supervisorEmployeeId: supervisor.employeeId,
+      recommendedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: movement.branchCode,
+      date: movement.date,
+      action: 'MOVEMENT_RECOMMENDED',
+      actor: supervisor,
+      targetType: 'vault_movement',
+      targetId: movement.id,
+      summary: `Recommended ${movement.direction} ${getBookMeta(movement.bookType).shortLabel} (${movement.referenceNo}) for Manager approval`,
+      amountLkr: movement.totalAmount,
+    });
+
+    showIslandSuccess(
+      `Recommended ${movement.referenceNo} for Manager approval.`,
+      'Movement Recommended'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Failed to recommend movement.', 'Recommend Movement');
+    showIslandError(msg, 'Recommendation Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function approveVaultMovement(params: {
   movement: VaultMovement;
   checker: VaultUserProfile;
 }): Promise<void> {
   const { movement, checker } = params;
-  if (movement.makerUid === checker.uid) {
-    const msg = 'Dual Control Violation: You cannot approve your own submitted movement.';
+  const superAdminOverride = isActorSuperAdmin(checker);
+
+  if (movement.status !== 'RECOMMENDED') {
+    throw new Error('Movements must be RECOMMENDED by a Supervisor before Manager approval.');
+  }
+  if (!superAdminOverride && (movement.makerUid === checker.uid || movement.supervisorUid === checker.uid)) {
+    const msg = 'Dual Control Violation: Approving Manager must differ from the submitting User and recommending Supervisor.';
     showIslandWarning(msg, 'Dual Control');
     throw new Error(msg);
   }
@@ -586,6 +680,7 @@ export async function approveVaultMovement(params: {
       checkerUid: checker.uid,
       checkerName: checker.fullName,
       checkerEmployeeId: checker.employeeId,
+      rejectedByRole: null,
       rejectionReason: null,
       reviewedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -617,11 +712,16 @@ export async function rejectVaultMovement(params: {
 }): Promise<void> {
   const { movement, checker, rejectionReason } = params;
   const cleanReason = rejectionReason.trim();
+  const superAdminOverride = isActorSuperAdmin(checker);
+
   if (cleanReason.length < 3) {
     throw new Error('A clear rejection reason (at least 3 characters) is required.');
   }
-  if (movement.makerUid === checker.uid) {
-    const msg = 'Dual Control Violation: You cannot reject your own submitted movement.';
+  if (
+    !superAdminOverride &&
+    (movement.makerUid === checker.uid || movement.supervisorUid === checker.uid)
+  ) {
+    const msg = 'Dual Control Violation: You cannot reject your own submission or recommendation.';
     showIslandWarning(msg, 'Dual Control');
     throw new Error(msg);
   }
@@ -633,6 +733,7 @@ export async function rejectVaultMovement(params: {
       checkerUid: checker.uid,
       checkerName: checker.fullName,
       checkerEmployeeId: checker.employeeId,
+      rejectedByRole: checker.role,
       rejectionReason: cleanReason,
       reviewedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -645,7 +746,7 @@ export async function rejectVaultMovement(params: {
       actor: checker,
       targetType: 'vault_movement',
       targetId: movement.id,
-      summary: `Rejected ${movement.referenceNo}: ${cleanReason}`,
+      summary: `Rejected ${movement.referenceNo} (${getRoleLabel(checker.role)}): ${cleanReason}`,
       amountLkr: movement.totalAmount,
     });
 
@@ -699,6 +800,10 @@ export async function savePhysicalVaultCount(params: {
       countedByName: params.actor.fullName,
       countedByEmployeeId: params.actor.employeeId,
       countedAt: serverTimestamp(),
+      supervisorUid: null,
+      supervisorName: null,
+      supervisorEmployeeId: null,
+      recommendedAt: null,
       checkerUid: null,
       checkerName: null,
       checkerEmployeeId: null,
@@ -713,26 +818,82 @@ export async function savePhysicalVaultCount(params: {
     await appendVaultAuditLog({
       branchCode: params.actor.branchCode,
       date: params.date,
-      action: 'PHYSICAL_COUNT_SAVED',
+      action: params.submitForSignoff ? 'PHYSICAL_COUNT_SUBMITTED' : 'PHYSICAL_COUNT_SAVED',
       actor: params.actor,
       targetType: 'daily_balance',
       targetId: balanceId,
       summary: params.submitForSignoff
-        ? `Submitted physical vault count for Checker EOD sign-off (Variance: LKR ${varianceTotalLkr.toLocaleString()})`
+        ? `Submitted physical vault count for Supervisor recommendation (Variance: LKR ${varianceTotalLkr.toLocaleString()})`
         : `Saved draft physical vault count`,
       amountLkr: physicalCountTotalLkr,
     });
 
     showIslandSuccess(
       params.submitForSignoff
-        ? 'Physical count submitted to Checker for EOD verification & lock.'
+        ? 'Physical count submitted to Supervisor for recommendation.'
         : 'Physical count saved.',
-      params.submitForSignoff ? 'Submitted for EOD Sign-Off' : 'Count Saved'
+      params.submitForSignoff ? 'Submitted to Supervisor' : 'Count Saved'
     );
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not save physical vault count.', 'Physical Count');
     showIslandError(msg, 'Save Rejected');
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recommendEodCount(params: {
+  supervisor: VaultUserProfile;
+  balance: DailyBalanceRecord;
+  pendingCount: number;
+}): Promise<void> {
+  const { supervisor, balance, pendingCount } = params;
+  const superAdminOverride = isActorSuperAdmin(supervisor);
+
+  if (balance.status !== 'COUNT_SUBMITTED') {
+    throw new Error('Physical count must be submitted before Supervisor recommendation.');
+  }
+  if (pendingCount > 0) {
+    throw new Error(
+      `Cannot recommend EOD register while ${pendingCount} movement(s) are still unapproved.`
+    );
+  }
+  if (!superAdminOverride && balance.countedByUid && balance.countedByUid === supervisor.uid) {
+    throw new Error('Dual Control Violation: Recommending Supervisor must differ from the submitting User.');
+  }
+  if (balance.varianceTotalLkr !== 0 && !balance.varianceRemarks?.trim()) {
+    throw new Error('Non-zero variance requires a recorded variance explanation before recommending.');
+  }
+
+  const path = `daily_balances/${balance.id}`;
+  try {
+    await updateDoc(doc(db, 'daily_balances', balance.id), {
+      status: 'RECOMMENDED',
+      supervisorUid: supervisor.uid,
+      supervisorName: supervisor.fullName,
+      supervisorEmployeeId: supervisor.employeeId,
+      recommendedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: balance.branchCode,
+      date: balance.date,
+      action: 'EOD_RECOMMENDED',
+      actor: supervisor,
+      targetType: 'daily_balance',
+      targetId: balance.id,
+      summary: `Recommended EOD Vault Count (${balance.date}) for Manager verification & lock`,
+      amountLkr: balance.physicalCountTotalLkr,
+    });
+
+    showIslandSuccess(
+      `Recommended EOD register for ${balance.date} to Manager.`,
+      'EOD Count Recommended'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Could not recommend EOD register.', 'Recommend EOD');
+    showIslandError(msg, 'EOD Recommendation Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -742,13 +903,22 @@ export async function verifyAndCloseEod(params: {
   pendingCount: number;
 }): Promise<void> {
   const { checker, balance, pendingCount } = params;
+  const superAdminOverride = isActorSuperAdmin(checker);
+
+  if (balance.status !== 'RECOMMENDED') {
+    throw new Error('EOD count must be RECOMMENDED by a Supervisor before Manager approval & lock.');
+  }
   if (pendingCount > 0) {
     throw new Error(
-      `Cannot close EOD register while ${pendingCount} movement(s) remain PENDING approval.`
+      `Cannot close EOD register while ${pendingCount} movement(s) remain unapproved.`
     );
   }
-  if (balance.countedByUid && balance.countedByUid === checker.uid) {
-    throw new Error('Dual Control Violation: Checker locking EOD must differ from the Maker who counted.');
+  if (
+    !superAdminOverride &&
+    ((balance.countedByUid && balance.countedByUid === checker.uid) ||
+      (balance.supervisorUid && balance.supervisorUid === checker.uid))
+  ) {
+    throw new Error('Dual Control Violation: Approving Manager must differ from submitting User and recommending Supervisor.');
   }
   if (balance.varianceTotalLkr !== 0 && !balance.varianceRemarks?.trim()) {
     throw new Error('Non-zero variance requires a recorded variance explanation before closing.');
@@ -779,17 +949,17 @@ export async function verifyAndCloseEod(params: {
     await appendVaultAuditLog({
       branchCode: balance.branchCode,
       date: balance.date,
-      action: 'EOD_CLOSED',
+      action: 'EOD_APPROVED_LOCKED',
       actor: checker,
       targetType: 'daily_balance',
       targetId: balance.id,
-      summary: `Verified & Locked Official EOD Vault Register (${verificationHash})`,
+      summary: `Approved & Locked Official EOD Vault Register (${verificationHash})`,
       amountLkr: balance.physicalCountTotalLkr,
     });
 
     showIslandSuccess(
       `EOD Register locked for ${balance.date}. Hash: ${verificationHash}`,
-      'EOD Verified & Locked'
+      'EOD Approved & Locked'
     );
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register');
@@ -852,12 +1022,18 @@ export async function adminCreateVaultUser(params: {
   branchName: string;
   role: VaultRole;
 }): Promise<VaultUserProfile> {
+  const actorIsOwner = isActorSuperAdmin(params.actor);
+  const cleanEmail = params.email.trim().toLowerCase();
+
+  if (!actorIsOwner && (params.role === 'SUPER_ADMIN' || cleanEmail === SYSTEM_OWNER_EMAIL)) {
+    throw new Error('Access Denied: Only the Super Admin can provision or assign Super Admin accounts.');
+  }
+
   const secondaryAppName = `vault-admin-user-${Date.now()}`;
   const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
   const secondaryAuth = getAuth(secondaryApp);
 
   try {
-    const cleanEmail = params.email.trim().toLowerCase();
     const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, params.password);
     const uid = cred.user.uid;
     await signOut(secondaryAuth).catch(() => {});
@@ -885,16 +1061,19 @@ export async function adminCreateVaultUser(params: {
     });
 
     await appendVaultAuditLog({
-      branchCode: profile.branchCode,
+      branchCode: profile.branchCode || 'SYSTEM',
       date: getTodayDateStr(),
-      action: 'USER_UPDATED',
+      action: 'USER_CREATED',
       actor: params.actor,
       targetType: 'user',
       targetId: uid,
-      summary: `Provisioned ${profile.role} user ${profile.fullName} (${profile.employeeId}) for ${profile.branchCode}`,
+      summary: `Provisioned ${getRoleLabel(profile.role)} user ${profile.fullName} (${profile.employeeId}, ${profile.email}) @ ${profile.branchCode}`,
     });
 
-    showIslandSuccess(`Created ${profile.role} account for ${profile.fullName}.`, 'Staff Provisioned');
+    showIslandSuccess(
+      `Created ${getRoleLabel(profile.role)} account for ${profile.fullName}.`,
+      'Staff Provisioned'
+    );
     return profile;
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not create user account.', 'Create Staff Account');
@@ -908,7 +1087,17 @@ export async function adminCreateVaultUser(params: {
 export async function adminUpdateVaultUser(params: {
   actor: VaultUserProfile;
   target: VaultUserProfile;
+  previousRole?: VaultRole;
 }): Promise<void> {
+  const actorIsOwner = isActorSuperAdmin(params.actor);
+  const targetEmail = (params.target.email || '').toLowerCase().trim();
+  const targetWasSuperAdmin =
+    params.previousRole === 'SUPER_ADMIN' || targetEmail === SYSTEM_OWNER_EMAIL;
+
+  if (!actorIsOwner && (targetWasSuperAdmin || params.target.role === 'SUPER_ADMIN')) {
+    throw new Error('Access Denied: Admins cannot modify Super Admin accounts or assign the Super Admin role.');
+  }
+
   const targetDocId = params.target.docId || params.target.uid;
   const path = `users/${targetDocId}`;
   try {
@@ -926,13 +1115,13 @@ export async function adminUpdateVaultUser(params: {
     });
 
     await appendVaultAuditLog({
-      branchCode: params.target.branchCode,
+      branchCode: params.target.branchCode || 'SYSTEM',
       date: getTodayDateStr(),
       action: 'USER_UPDATED',
       actor: params.actor,
       targetType: 'user',
       targetId: targetDocId,
-      summary: `Updated ${params.target.fullName} (${params.target.employeeId}): ${params.target.role} @ ${params.target.branchCode} (${params.target.active ? 'Active' : 'Suspended'})`,
+      summary: `Updated ${params.target.fullName} (${params.target.employeeId}, ${params.target.email}): ${getRoleLabel(params.target.role)} @ ${params.target.branchCode || 'SYSTEM'} (${params.target.active ? 'Active' : 'Suspended'})`,
     });
 
     showIslandSuccess(`Updated ${params.target.fullName}.`, 'Staff Profile Saved');

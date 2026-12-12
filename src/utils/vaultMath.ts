@@ -6,7 +6,50 @@ import {
   FourBookCounts,
   VaultBookType,
   VaultMovement,
+  VaultRole,
 } from '../types/vault';
+
+export const VAULT_ROLES_ORDER: VaultRole[] = [
+  'USER',
+  'SUPERVISOR',
+  'MANAGER',
+  'ADMIN',
+  'SUPER_ADMIN',
+];
+
+export function getRoleLabel(role?: string | null): string {
+  switch (role) {
+    case 'USER':
+    case 'MAKER':
+      return 'User';
+    case 'SUPERVISOR':
+      return 'Supervisor';
+    case 'MANAGER':
+    case 'CHECKER':
+      return 'Manager';
+    case 'ADMIN':
+      return 'Admin';
+    case 'SUPER_ADMIN':
+      return 'Super Admin';
+    default:
+      return String(role || 'User');
+  }
+}
+
+export function getRoleCapabilitySummary(role: VaultRole): string {
+  switch (role) {
+    case 'USER':
+      return 'Submit movements & physical vault counts';
+    case 'SUPERVISOR':
+      return 'Review & recommend submitted vault entries';
+    case 'MANAGER':
+      return 'Final approval & immutable EOD day-lock';
+    case 'ADMIN':
+      return 'Manage branches & operational staff';
+    case 'SUPER_ADMIN':
+      return 'System owner · Full control & View-As';
+  }
+}
 
 export const LKR_NOTE_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20] as const;
 export const LKR_COIN_DENOMINATIONS = [20, 10, 5, 2, 1] as const;

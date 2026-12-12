@@ -7,6 +7,7 @@ import {
   Printer,
   Save,
   Send,
+  ThumbsUp,
 } from 'lucide-react';
 import {
   BookReconciliationSummary,
@@ -27,7 +28,12 @@ import {
   VAULT_BOOKS,
 } from '../../utils/vaultMath';
 import { DenominationMatrixInput } from './DenominationMatrixInput';
-import { savePhysicalVaultCount, verifyAndCloseEod } from '../../services/vaultService';
+import {
+  isActorSuperAdmin,
+  recommendEodCount,
+  savePhysicalVaultCount,
+  verifyAndCloseEod,
+} from '../../services/vaultService';
 
 interface PhysicalCountEodViewProps {
   user: VaultUserProfile;
@@ -65,6 +71,7 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
     DEFAULT_COIN_PACK_CONFIG
   );
   const [saving, setSaving] = useState(false);
+  const [recommending, setRecommending] = useState(false);
   const [locking, setLocking] = useState(false);
   const [hasInvalidValues, setHasInvalidValues] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -78,14 +85,30 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
     setVarianceRemarks(dailyBalance?.varianceRemarks || '');
   }, [dailyBalance?.id, dailyBalance?.updatedAt]);
 
+  const actorIsSuperAdmin = isActorSuperAdmin(user);
   const isClosed = dailyBalance?.status === 'CLOSED';
-  const canEditCount = user.role === 'MAKER' && !isClosed;
   const isCountSubmitted = dailyBalance?.status === 'COUNT_SUBMITTED';
-  const canCheckerLock =
-    user.role === 'CHECKER' &&
-    !isClosed &&
+  const isRecommended = dailyBalance?.status === 'RECOMMENDED';
+
+  const canEditCount = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isClosed;
+
+  const isSupervisorRole = user.role === 'SUPERVISOR' || user.role === 'SUPER_ADMIN';
+  const canSupervisorRecommend =
+    isSupervisorRole &&
+    isCountSubmitted &&
+    pendingCount === 0 &&
     Boolean(dailyBalance?.countedByUid) &&
-    dailyBalance?.countedByUid !== user.uid;
+    (actorIsSuperAdmin || dailyBalance?.countedByUid !== user.uid);
+
+  const isManagerRole = user.role === 'MANAGER' || user.role === 'SUPER_ADMIN';
+  const canManagerApproveLock =
+    isManagerRole &&
+    isRecommended &&
+    pendingCount === 0 &&
+    Boolean(dailyBalance?.countedByUid) &&
+    Boolean(dailyBalance?.supervisorUid) &&
+    (actorIsSuperAdmin ||
+      (dailyBalance?.countedByUid !== user.uid && dailyBalance?.supervisorUid !== user.uid));
 
   const bookSummaries: BookReconciliationSummary[] = VAULT_BOOKS.map((b) =>
     computeBookReconciliation(
@@ -139,6 +162,23 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
     }
   };
 
+  const handleRecommendEod = async () => {
+    setErrorMsg(null);
+    if (!dailyBalance) return;
+    setRecommending(true);
+    try {
+      await recommendEodCount({
+        supervisor: user,
+        balance: dailyBalance,
+        pendingCount,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not recommend EOD register.');
+    } finally {
+      setRecommending(false);
+    }
+  };
+
   const handleVerifyAndLock = async () => {
     setErrorMsg(null);
     if (!dailyBalance) return;
@@ -168,8 +208,8 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
             Physical Vault Count &amp; End-of-Day Balancing
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Step 1: Maker counts all 4 vault books &amp; submits · Step 2: Checker verifies and locks
-            the EOD register.
+            Step 1: User counts &amp; submits · Step 2: Supervisor recommends · Step 3: Manager
+            approves &amp; locks the EOD register.
           </p>
         </div>
 
@@ -202,12 +242,20 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
             <Lock className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
             <div className="text-xs space-y-1">
               <div className="font-bold text-emerald-900 dark:text-emerald-200 text-sm">
-                EOD Register Verified &amp; Locked
+                EOD Register Approved &amp; Locked
               </div>
               <div className="text-emerald-800 dark:text-emerald-300">
                 Counted by <strong>{dailyBalance.countedByName}</strong> (
-                {dailyBalance.countedByEmployeeId}) · Verified &amp; Locked by{' '}
-                <strong>{dailyBalance.checkerName}</strong> ({dailyBalance.checkerEmployeeId}) at{' '}
+                {dailyBalance.countedByEmployeeId})
+                {dailyBalance.supervisorName ? (
+                  <>
+                    {' '}
+                    · Recommended by <strong>{dailyBalance.supervisorName}</strong> (
+                    {dailyBalance.supervisorEmployeeId})
+                  </>
+                ) : null}{' '}
+                · Approved by <strong>{dailyBalance.checkerName}</strong> (
+                {dailyBalance.checkerEmployeeId}) at{' '}
                 {formatFirestoreTimestamp(dailyBalance.closedAt)}
               </div>
               {dailyBalance.verificationHash && (
@@ -225,8 +273,8 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
         <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>
-            <strong>{pendingCount} movement(s)</strong> are still PENDING Checker review for{' '}
-            {selectedDate}. Approve or reject all pending entries before locking EOD.
+            <strong>{pendingCount} movement(s)</strong> are still awaiting recommendation or Manager
+            approval for {selectedDate}. Complete all queued movements before EOD recommendation/lock.
           </span>
         </div>
       )}
@@ -326,7 +374,9 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
             Variance Explanation / EOD Remarks{' '}
-            {totalVarianceLkr !== 0 && <span className="text-rose-600">*Required for non-zero variance</span>}
+            {totalVarianceLkr !== 0 && (
+              <span className="text-rose-600">*Required for non-zero variance</span>
+            )}
           </label>
           <textarea
             rows={2}
@@ -347,15 +397,22 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
         {/* Role-specific Actions */}
         {!isClosed && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
               {dailyBalance?.countedByName ? (
-                <span>
-                  Last counted by <strong>{dailyBalance.countedByName}</strong> (
+                <div>
+                  Counted by <strong>{dailyBalance.countedByName}</strong> (
                   {dailyBalance.countedByEmployeeId}) ·{' '}
                   {formatFirestoreTimestamp(dailyBalance.countedAt)}
-                </span>
+                </div>
               ) : (
-                <span>No physical count saved yet for {selectedDate}.</span>
+                <div>No physical count saved yet for {selectedDate}.</div>
+              )}
+              {dailyBalance?.supervisorName && (
+                <div className="text-indigo-600 dark:text-indigo-400 font-medium">
+                  Recommended by <strong>{dailyBalance.supervisorName}</strong> (
+                  {dailyBalance.supervisorEmployeeId}) ·{' '}
+                  {formatFirestoreTimestamp(dailyBalance.recommendedAt)}
+                </div>
               )}
             </div>
 
@@ -366,7 +423,7 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
                     type="button"
                     disabled={saving || hasInvalidValues}
                     onClick={() => handleSaveCount(false)}
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{saving ? 'Saving...' : 'Save Draft Count'}</span>
@@ -375,28 +432,48 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
                     type="button"
                     disabled={saving || hasInvalidValues}
                     onClick={() => handleSaveCount(true)}
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>{saving ? 'Submitting...' : 'Submit Count for Checker Sign-Off'}</span>
+                    <span>{saving ? 'Submitting...' : 'Submit Count to Supervisor'}</span>
                   </button>
                 </>
               )}
 
-              {user.role === 'CHECKER' && (
+              {isSupervisorRole && (
                 <button
                   type="button"
-                  disabled={!canCheckerLock || !isCountSubmitted || pendingCount > 0 || locking}
+                  disabled={!canSupervisorRecommend || recommending}
+                  onClick={handleRecommendEod}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <ThumbsUp className="w-3.5 h-3.5" />
+                  <span>
+                    {recommending
+                      ? 'Recommending...'
+                      : isRecommended
+                      ? 'Recommended to Manager'
+                      : !isCountSubmitted
+                      ? 'Awaiting User Count Submission'
+                      : 'Recommend EOD Count'}
+                  </span>
+                </button>
+              )}
+
+              {isManagerRole && (
+                <button
+                  type="button"
+                  disabled={!canManagerApproveLock || locking}
                   onClick={handleVerifyAndLock}
-                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
                     {locking
                       ? 'Locking EOD...'
-                      : !isCountSubmitted
-                      ? 'Awaiting Maker Count Submission'
-                      : 'Verify & Lock EOD Register'}
+                      : !isRecommended
+                      ? 'Awaiting Supervisor Recommendation'
+                      : 'Approve & Lock EOD Register'}
                   </span>
                 </button>
               )}

@@ -58,14 +58,22 @@ service cloud.firestore {
     }
 
     function myVaultRole() {
-      return myUserData().get('role', 'MAKER');
+      return myUserData().get('role', 'USER');
+    }
+
+    function isSuperAdminRoleValue(roleVal) {
+      return roleVal in ['SUPER_ADMIN', 'super_admin', 'Super Admin', 'superadmin', 'SuperAdmin'];
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapAdminEmail() || (
+        isActiveUser() && isSuperAdminRoleValue(myVaultRole())
+      );
     }
 
     function isVaultAdmin() {
-      return isBootstrapAdminEmail() || (
-        isActiveUser() && (
-          myVaultRole() in ['ADMIN', 'admin', 'Admin', 'super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'SuperAdmin']
-        )
+      return isSuperAdmin() || (
+        isActiveUser() && myVaultRole() in ['ADMIN', 'admin', 'Admin']
       );
     }
 
@@ -73,12 +81,27 @@ service cloud.firestore {
       return isActiveUser() && branchCode != '' && myUserData().get('branchCode', '') == branchCode;
     }
 
-    function isMakerForBranch(branchCode) {
-      return isBranchUser(branchCode) && myVaultRole() == 'MAKER';
+    function isUserForBranch(branchCode) {
+      return isSuperAdmin() || (
+        isBranchUser(branchCode) && myVaultRole() in ['USER', 'MAKER', 'user', 'maker', 'employee', 'staff']
+      );
     }
 
-    function isCheckerForBranch(branchCode) {
-      return isBranchUser(branchCode) && myVaultRole() == 'CHECKER';
+    function isSupervisorForBranch(branchCode) {
+      return isSuperAdmin() || (
+        isBranchUser(branchCode) && myVaultRole() in ['SUPERVISOR', 'supervisor', 'Supervisor']
+      );
+    }
+
+    function isManagerForBranch(branchCode) {
+      return isSuperAdmin() || (
+        isBranchUser(branchCode) && myVaultRole() in ['MANAGER', 'CHECKER', 'manager', 'Manager', 'checker']
+      );
+    }
+
+    function isProtectedSuperAdminTarget(data) {
+      return isSuperAdminRoleValue(data.get('role', ''))
+        || (data.get('email', '') is string && data.get('email', '').lower() == 'dasundularaka@gmail.com');
     }
 
     function dailyBalanceDocId(branchCode, date) {
@@ -95,10 +118,16 @@ service cloud.firestore {
     function isValidUserPayload(data) {
       return data.keys().hasAll(['email', 'role'])
         && data.email is string && data.email.size() > 0 && data.email.size() <= 160
-        && data.role in ['MAKER', 'CHECKER', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'admin', 'Admin', 'user', 'employee', 'staff']
+        && data.role in [
+          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN',
+          'MAKER', 'CHECKER', 'super_admin', 'Super Admin', 'superadmin', 'SuperAdmin',
+          'admin', 'Admin', 'supervisor', 'Supervisor', 'manager', 'Manager', 'checker', 'maker',
+          'user', 'employee', 'staff'
+        ]
         && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
         && (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128))
         && (!('employeeId' in data) || data.employeeId == null || (data.employeeId is string && data.employeeId.size() <= 40))
+        && (!('employeeNumber' in data) || data.employeeNumber == null || (data.employeeNumber is string && data.employeeNumber.size() <= 40))
         && (!('fullName' in data) || data.fullName == null || (data.fullName is string && data.fullName.size() <= 120))
         && (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120))
         && (!('branchCode' in data) || data.branchCode == null || data.branchCode == '' || isValidBranchCode(data.branchCode))
@@ -108,10 +137,6 @@ service cloud.firestore {
         && (!('themePreference' in data) || data.themePreference == null || (data.themePreference is map && data.themePreference.size() <= 16))
         && (!('createdAt' in data) || isValidTimestampOrStrOrInt(data.createdAt))
         && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
-    }
-
-    function isValidTimestampOrStr(val) {
-      return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
     }
 
     function isValidBranchFields(data) {
@@ -166,8 +191,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'branchCode', 'branchName', 'date', 'bookType', 'direction',
           'category', 'referenceNo', 'counterparty', 'remarks', 'denominations', 'totalAmount',
-          'status', 'makerUid', 'makerName', 'makerEmployeeId',
-          'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectionReason',
+          'status', 'makerUid', 'makerName', 'makerEmployeeId', 'makerEmail', 'makerRole', 'actedAsRole',
+          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason',
           'createdAt', 'updatedAt', 'reviewedAt'
         ])
         && isValidId(data.id)
@@ -182,13 +208,21 @@ service cloud.firestore {
         && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
         && data.denominations is map && data.denominations.size() <= 16
         && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount > 0
-        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.status in ['PENDING', 'RECOMMENDED', 'APPROVED', 'REJECTED']
         && data.makerUid is string && data.makerUid.size() > 0 && data.makerUid.size() <= 128
         && data.makerName is string && data.makerName.size() > 0 && data.makerName.size() <= 120
         && data.makerEmployeeId is string && data.makerEmployeeId.size() > 0 && data.makerEmployeeId.size() <= 40
+        && (!('makerEmail' in data) || data.makerEmail == null || (data.makerEmail is string && data.makerEmail.size() <= 160))
+        && (!('makerRole' in data) || data.makerRole == null || (data.makerRole is string && data.makerRole.size() <= 32))
+        && (!('actedAsRole' in data) || data.actedAsRole == null || (data.actedAsRole is string && data.actedAsRole.size() <= 32))
+        && (!('supervisorUid' in data) || data.supervisorUid == null || (data.supervisorUid is string && data.supervisorUid.size() <= 128))
+        && (!('supervisorName' in data) || data.supervisorName == null || (data.supervisorName is string && data.supervisorName.size() <= 120))
+        && (!('supervisorEmployeeId' in data) || data.supervisorEmployeeId == null || (data.supervisorEmployeeId is string && data.supervisorEmployeeId.size() <= 40))
+        && (!('recommendedAt' in data) || data.recommendedAt == null || data.recommendedAt is timestamp)
         && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
         && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
         && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
+        && (!('rejectedByRole' in data) || data.rejectedByRole == null || (data.rejectedByRole is string && data.rejectedByRole.size() <= 32))
         && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -211,6 +245,9 @@ service cloud.firestore {
         && incoming().makerUid == existing().makerUid
         && incoming().makerName == existing().makerName
         && incoming().makerEmployeeId == existing().makerEmployeeId
+        && incoming().get('makerEmail', '') == existing().get('makerEmail', '')
+        && incoming().get('makerRole', '') == existing().get('makerRole', '')
+        && incoming().get('actedAsRole', '') == existing().get('actedAsRole', '')
         && incoming().createdAt == existing().createdAt;
     }
 
@@ -229,6 +266,7 @@ service cloud.firestore {
           'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
           'varianceTotalLkr', 'varianceRemarks',
           'countedByUid', 'countedByName', 'countedByEmployeeId', 'countedAt',
+          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
           'checkerUid', 'checkerName', 'checkerEmployeeId', 'closedAt',
           'verificationHash', 'createdAt', 'updatedAt'
         ])
@@ -236,7 +274,7 @@ service cloud.firestore {
         && isValidBranchCode(data.branchCode)
         && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
         && isValidDateStr(data.date)
-        && data.status in ['OPEN', 'COUNT_SUBMITTED', 'CLOSED']
+        && data.status in ['OPEN', 'COUNT_SUBMITTED', 'RECOMMENDED', 'CLOSED']
         && isValidBooksMap(data.openingBooks)
         && isValidBooksMap(data.approvedIssuedBooks)
         && isValidBooksMap(data.approvedLodgedBooks)
@@ -251,6 +289,10 @@ service cloud.firestore {
         && (!('countedByName' in data) || data.countedByName == null || (data.countedByName is string && data.countedByName.size() <= 120))
         && (!('countedByEmployeeId' in data) || data.countedByEmployeeId == null || (data.countedByEmployeeId is string && data.countedByEmployeeId.size() <= 40))
         && (!('countedAt' in data) || data.countedAt == null || data.countedAt is timestamp)
+        && (!('supervisorUid' in data) || data.supervisorUid == null || (data.supervisorUid is string && data.supervisorUid.size() <= 128))
+        && (!('supervisorName' in data) || data.supervisorName == null || (data.supervisorName is string && data.supervisorName.size() <= 120))
+        && (!('supervisorEmployeeId' in data) || data.supervisorEmployeeId == null || (data.supervisorEmployeeId is string && data.supervisorEmployeeId.size() <= 40))
+        && (!('recommendedAt' in data) || data.recommendedAt == null || data.recommendedAt is timestamp)
         && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
         && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
         && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
@@ -268,7 +310,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'branchCode', 'date', 'action',
-          'actorUid', 'actorName', 'actorEmployeeId', 'actorRole',
+          'actorUid', 'actorName', 'actorEmployeeId', 'actorEmail', 'actorRole', 'actedAsRole',
           'targetType', 'targetId', 'summary', 'amountLkr', 'createdAt'
         ])
         && isValidId(data.id)
@@ -278,7 +320,9 @@ service cloud.firestore {
         && data.actorUid is string && data.actorUid.size() > 0 && data.actorUid.size() <= 128
         && data.actorName is string && data.actorName.size() > 0 && data.actorName.size() <= 120
         && data.actorEmployeeId is string && data.actorEmployeeId.size() > 0 && data.actorEmployeeId.size() <= 40
+        && (!('actorEmail' in data) || data.actorEmail == null || (data.actorEmail is string && data.actorEmail.size() <= 160))
         && data.actorRole is string && data.actorRole.size() > 0 && data.actorRole.size() <= 32
+        && (!('actedAsRole' in data) || data.actedAsRole == null || (data.actedAsRole is string && data.actedAsRole.size() <= 32))
         && data.targetType is string && data.targetType.size() > 0 && data.targetType.size() <= 40
         && data.targetId is string && data.targetId.size() > 0 && data.targetId.size() <= 128
         && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 500
@@ -294,7 +338,7 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Branches directory (captured from existing database)
+    // Branches directory
     match /branches/{branchId} {
       allow get: if isSignedIn() && isValidId(branchId);
       allow list: if isSignedIn();
@@ -312,7 +356,7 @@ service cloud.firestore {
       allow delete: if isVaultAdmin();
     }
 
-    // User profiles with strict PII isolation & RBAC protection
+    // User profiles: Super Admin has full access; Admin can manage non-Super-Admin users ONLY
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isVaultAdmin());
       allow list: if isVaultAdmin()
@@ -327,13 +371,21 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(userId)
         && isValidUserPayload(incoming())
-        && isVaultAdmin();
+        && (
+          isSuperAdmin() ||
+          (isVaultAdmin() && !isProtectedSuperAdminTarget(incoming()))
+        );
 
       allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserPayload(incoming())
         && (
-          isVaultAdmin() ||
+          isSuperAdmin() ||
+          (
+            isVaultAdmin()
+            && !isProtectedSuperAdminTarget(existing())
+            && !isProtectedSuperAdminTarget(incoming())
+          ) ||
           (
             request.auth.uid == userId
             && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'id', 'email', 'fullName', 'name', 'employeeId', 'employeeNumber', 'branchCode', 'branchName', 'branch', 'active', 'role', 'themePreference', 'updatedAt'])
@@ -356,13 +408,18 @@ service cloud.firestore {
             )
             && (
               incoming().role == existing().role ||
-              (existing().role in ['super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'SuperAdmin', 'admin', 'Admin'] && incoming().role == 'ADMIN') ||
-              (existing().role in ['user', 'employee', 'staff'] && incoming().role == 'MAKER')
+              (existing().role in ['admin', 'Admin'] && incoming().role == 'ADMIN') ||
+              (existing().role in ['CHECKER', 'checker', 'manager', 'Manager'] && incoming().role == 'MANAGER') ||
+              (existing().role in ['supervisor', 'Supervisor'] && incoming().role == 'SUPERVISOR') ||
+              (existing().role in ['MAKER', 'maker', 'user', 'employee', 'staff'] && incoming().role == 'USER')
             )
           )
         );
 
-      allow delete: if isVaultAdmin() && userId != request.auth.uid;
+      allow delete: if userId != request.auth.uid && (
+        isSuperAdmin() ||
+        (isVaultAdmin() && !isProtectedSuperAdminTarget(existing()))
+      );
     }
 
     // Branch initial opening balances
@@ -374,7 +431,7 @@ service cloud.firestore {
         && isValidVaultOpening(incoming())
         && incoming().branchCode == branchCode
         && incoming().updatedByUid == request.auth.uid
-        && (isVaultAdmin() || isMakerForBranch(branchCode));
+        && (isVaultAdmin() || isUserForBranch(branchCode));
       allow update: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidVaultOpening(incoming())
@@ -382,52 +439,84 @@ service cloud.firestore {
         && incoming().updatedByUid == request.auth.uid
         && (
           isVaultAdmin() ||
-          (isMakerForBranch(branchCode) && existing().totalLkr == 0 && !isDayClosed(branchCode, incoming().effectiveDate))
+          (isUserForBranch(branchCode) && existing().totalLkr == 0 && !isDayClosed(branchCode, incoming().effectiveDate))
         );
       allow delete: if false;
     }
 
-    // Dual-Control Vault Cash Movements (strict Maker-Checker enforcement)
+    // Multi-Tier Vault Cash Movements (User Submit -> Supervisor Recommend -> Manager Approve)
     match /vault_movements/{movementId} {
       allow get: if isValidId(movementId) && (isVaultAdmin() || isBranchUser(existing().branchCode));
       allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
 
-      // Only active MAKER in the branch can create PENDING movements on an open day
+      // Active USER (or SUPER_ADMIN) submits PENDING movement on an open day
       allow create: if isSignedIn()
         && isValidId(movementId)
         && isValidVaultMovement(incoming())
         && incoming().id == movementId
-        && isMakerForBranch(incoming().branchCode)
+        && isUserForBranch(incoming().branchCode)
         && incoming().status == 'PENDING'
         && incoming().makerUid == request.auth.uid
+        && incoming().get('supervisorUid', null) == null
+        && incoming().get('supervisorName', null) == null
+        && incoming().get('supervisorEmployeeId', null) == null
+        && incoming().get('recommendedAt', null) == null
         && incoming().get('checkerUid', null) == null
         && incoming().get('checkerName', null) == null
         && incoming().get('checkerEmployeeId', null) == null
+        && incoming().get('rejectedByRole', null) == null
         && incoming().get('rejectionReason', null) == null
         && incoming().get('reviewedAt', null) == null
         && !isDayClosed(incoming().branchCode, incoming().date)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      // Only active CHECKER in the branch (who is NOT the Maker) can transition PENDING -> APPROVED or REJECTED on an open day
+      // Stage 1 (Supervisor Recommend/Reject PENDING) or Stage 2 (Manager Approve/Reject RECOMMENDED); Super Admin bypasses self-review lock
       allow update: if isSignedIn()
         && isValidId(movementId)
         && isValidVaultMovement(incoming())
-        && isCheckerForBranch(existing().branchCode)
-        && existing().status == 'PENDING'
-        && existing().makerUid != request.auth.uid
         && !isDayClosed(existing().branchCode, existing().date)
         && isImmutableMovementFieldsUnchanged()
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'checkerUid', 'checkerName', 'checkerEmployeeId',
-          'rejectionReason', 'reviewedAt', 'updatedAt'
-        ])
-        && incoming().checkerUid == request.auth.uid
-        && incoming().reviewedAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (incoming().status == 'APPROVED' && incoming().get('rejectionReason', null) == null) ||
-          (incoming().status == 'REJECTED' && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3 && incoming().rejectionReason.size() <= 500)
+          (
+            existing().status == 'PENDING'
+            && isSupervisorForBranch(existing().branchCode)
+            && (isSuperAdmin() || existing().makerUid != request.auth.uid)
+            && (
+              (
+                incoming().status == 'RECOMMENDED'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt', 'updatedAt'
+                ])
+                && incoming().supervisorUid == request.auth.uid
+                && incoming().recommendedAt == request.time
+              ) ||
+              (
+                incoming().status == 'REJECTED'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
+                ])
+                && incoming().checkerUid == request.auth.uid
+                && incoming().reviewedAt == request.time
+                && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3 && incoming().rejectionReason.size() <= 500
+              )
+            )
+          ) ||
+          (
+            existing().status == 'RECOMMENDED'
+            && isManagerForBranch(existing().branchCode)
+            && (isSuperAdmin() || (existing().makerUid != request.auth.uid && existing().get('supervisorUid', '') != request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
+            ])
+            && incoming().checkerUid == request.auth.uid
+            && incoming().reviewedAt == request.time
+            && (
+              (incoming().status == 'APPROVED' && incoming().get('rejectionReason', null) == null) ||
+              (incoming().status == 'REJECTED' && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3 && incoming().rejectionReason.size() <= 500)
+            )
+          )
         );
 
       allow delete: if false;
@@ -448,7 +537,7 @@ service cloud.firestore {
       );
       allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
 
-      // Maker saves physical vault count (OPEN or COUNT_SUBMITTED)
+      // User (or Super Admin) saves physical vault count (OPEN or COUNT_SUBMITTED)
       allow create: if isSignedIn()
         && isValidId(balanceId)
         && isValidDailyBalance(incoming())
@@ -456,13 +545,14 @@ service cloud.firestore {
         && balanceId == dailyBalanceDocId(incoming().branchCode, incoming().date)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isMakerForBranch(incoming().branchCode)
+        && isUserForBranch(incoming().branchCode)
         && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
         && incoming().countedByUid == request.auth.uid
+        && incoming().get('supervisorUid', null) == null
         && incoming().get('checkerUid', null) == null
         && incoming().get('closedAt', null) == null;
 
-      // Maker can adjust count while not CLOSED; Checker locks COUNT_SUBMITTED day to CLOSED (must differ from countedByUid)
+      // User edits count while not CLOSED; Supervisor recommends COUNT_SUBMITTED -> RECOMMENDED; Manager locks RECOMMENDED -> CLOSED
       allow update: if isSignedIn()
         && isValidId(balanceId)
         && isValidDailyBalance(incoming())
@@ -474,23 +564,38 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isMakerForBranch(existing().branchCode)
+            isUserForBranch(existing().branchCode)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
               'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
               'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
               'varianceRemarks', 'countedByUid', 'countedByName', 'countedByEmployeeId',
-              'countedAt', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+              'countedAt', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId',
+              'recommendedAt', 'checkerUid', 'checkerName', 'checkerEmployeeId',
               'closedAt', 'verificationHash', 'updatedAt'
             ])
             && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
             && incoming().countedByUid == request.auth.uid
+            && incoming().get('supervisorUid', null) == null
             && incoming().get('checkerUid', null) == null
             && incoming().get('closedAt', null) == null
           ) ||
           (
-            isCheckerForBranch(existing().branchCode)
+            isSupervisorForBranch(existing().branchCode)
             && existing().status == 'COUNT_SUBMITTED'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId',
+              'recommendedAt', 'updatedAt'
+            ])
+            && incoming().status == 'RECOMMENDED'
+            && incoming().supervisorUid == request.auth.uid
+            && incoming().recommendedAt == request.time
+            && existing().get('countedByUid', null) != null
+            && (isSuperAdmin() || existing().countedByUid != request.auth.uid)
+          ) ||
+          (
+            isManagerForBranch(existing().branchCode)
+            && existing().status == 'RECOMMENDED'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'checkerUid', 'checkerName', 'checkerEmployeeId',
               'closedAt', 'verificationHash', 'updatedAt'
@@ -499,7 +604,8 @@ service cloud.firestore {
             && incoming().checkerUid == request.auth.uid
             && incoming().closedAt == request.time
             && existing().get('countedByUid', null) != null
-            && existing().countedByUid != request.auth.uid
+            && existing().get('supervisorUid', null) != null
+            && (isSuperAdmin() || (existing().countedByUid != request.auth.uid && existing().supervisorUid != request.auth.uid))
           )
         );
 
@@ -515,7 +621,11 @@ service cloud.firestore {
         && isValidAuditLog(incoming())
         && incoming().id == logId
         && incoming().actorUid == request.auth.uid
-        && (isVaultAdmin() || isBranchUser(incoming().branchCode));
+        && (
+          isVaultAdmin() ||
+          isBranchUser(incoming().branchCode) ||
+          (isActiveUser() && incoming().branchCode == 'SYSTEM' && incoming().action in ['USER_LOGIN', 'USER_LOGOUT'])
+        );
       allow update, delete: if false;
     }
   }

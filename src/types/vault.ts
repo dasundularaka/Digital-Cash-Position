@@ -1,12 +1,12 @@
-export type VaultRole = 'MAKER' | 'CHECKER' | 'ADMIN';
+export type VaultRole = 'USER' | 'SUPERVISOR' | 'MANAGER' | 'ADMIN' | 'SUPER_ADMIN';
 
 export type VaultBookType = 'RUNNING_CASH' | 'NEW_NOTES' | 'COINS' | 'SUNDRIES';
 
 export type MovementDirection = 'ISSUED' | 'LODGED';
 
-export type MovementStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type MovementStatus = 'PENDING' | 'RECOMMENDED' | 'APPROVED' | 'REJECTED';
 
-export type DailyBalanceStatus = 'OPEN' | 'COUNT_SUBMITTED' | 'CLOSED';
+export type DailyBalanceStatus = 'OPEN' | 'COUNT_SUBMITTED' | 'RECOMMENDED' | 'CLOSED';
 
 export interface ThemePreferences {
   mode: 'system' | 'light' | 'dark' | 'high-contrast';
@@ -28,6 +28,8 @@ export interface VaultUserProfile {
   branchCode: string;
   branchName: string;
   role: VaultRole;
+  /** Real database role preserved in client memory when a Super Admin uses View-As */
+  actualRole?: VaultRole;
   active: boolean;
   themePreference?: ThemePreferences;
   createdAt?: string;
@@ -88,9 +90,17 @@ export interface VaultMovement {
   makerUid: string;
   makerName: string;
   makerEmployeeId: string;
+  makerEmail?: string;
+  makerRole?: string;
+  actedAsRole?: string;
+  supervisorUid?: string | null;
+  supervisorName?: string | null;
+  supervisorEmployeeId?: string | null;
+  recommendedAt?: unknown;
   checkerUid: string | null;
   checkerName: string | null;
   checkerEmployeeId: string | null;
+  rejectedByRole?: string | null;
   rejectionReason: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -117,6 +127,10 @@ export interface DailyBalanceRecord {
   countedByName: string | null;
   countedByEmployeeId: string | null;
   countedAt?: unknown;
+  supervisorUid?: string | null;
+  supervisorName?: string | null;
+  supervisorEmployeeId?: string | null;
+  recommendedAt?: unknown;
   checkerUid: string | null;
   checkerName: string | null;
   checkerEmployeeId: string | null;
@@ -134,7 +148,9 @@ export interface VaultAuditLog {
   actorUid: string;
   actorName: string;
   actorEmployeeId: string;
+  actorEmail?: string;
   actorRole: string;
+  actedAsRole?: string;
   targetType: string;
   targetId: string;
   summary: string;

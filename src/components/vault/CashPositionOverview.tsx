@@ -8,6 +8,7 @@ import {
   Plus,
   Printer,
   Settings2,
+  ThumbsUp,
   XCircle,
 } from 'lucide-react';
 import {
@@ -56,7 +57,9 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   onNavigate,
   onOpeningSaved,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'PENDING' | 'RECOMMENDED' | 'APPROVED' | 'REJECTED'
+  >('ALL');
   const [showOpeningModal, setShowOpeningModal] = useState(false);
   const [openingDraft, setOpeningDraft] = useState<FourBookCounts>(openingBooks);
   const [openingBookTab, setOpeningBookTab] = useState<VaultBookType>('RUNNING_CASH');
@@ -71,6 +74,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const grandVariance = grandPhysical - grandExpected;
 
   const pendingCount = movements.filter((m) => m.status === 'PENDING').length;
+  const recommendedCount = movements.filter((m) => m.status === 'RECOMMENDED').length;
   const isClosed = dailyBalance?.status === 'CLOSED';
   const hasSavedCount = Boolean(dailyBalance?.countedByUid);
 
@@ -102,6 +106,20 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
     }
   };
 
+  const canInitOpening =
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'ADMIN' ||
+    (user.role === 'USER' && !isClosed && grandOpening === 0);
+  const canRecordMovement = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isClosed;
+  const reviewableCount =
+    user.role === 'SUPERVISOR'
+      ? pendingCount
+      : user.role === 'MANAGER'
+      ? recommendedCount
+      : user.role === 'SUPER_ADMIN'
+      ? pendingCount + recommendedCount
+      : 0;
+
   return (
     <div className="space-y-6">
       {/* Status & Action Header */}
@@ -120,6 +138,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               className={`font-semibold ${
                 isClosed
                   ? 'text-slate-900 dark:text-white'
+                  : dailyBalance?.status === 'RECOMMENDED'
+                  ? 'text-indigo-600 dark:text-indigo-400'
                   : dailyBalance?.status === 'COUNT_SUBMITTED'
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-emerald-600 dark:text-emerald-400'
@@ -127,8 +147,10 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
             >
               {isClosed
                 ? 'Day Closed & Locked'
+                : dailyBalance?.status === 'RECOMMENDED'
+                ? 'EOD Count Recommended · Awaiting Manager Lock'
                 : dailyBalance?.status === 'COUNT_SUBMITTED'
-                ? 'Physical Count Awaiting Checker Sign-Off'
+                ? 'Physical Count Awaiting Supervisor Recommendation'
                 : 'Vault Day Open'}
             </span>
           </div>
@@ -139,7 +161,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {(user.role === 'ADMIN' || (user.role === 'MAKER' && !isClosed && grandOpening === 0)) && (
+          {canInitOpening && (
             <button
               type="button"
               onClick={handleOpenInitModal}
@@ -150,7 +172,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
             </button>
           )}
 
-          {user.role === 'MAKER' && !isClosed && (
+          {canRecordMovement && (
             <button
               type="button"
               onClick={() => onNavigate('movements')}
@@ -161,14 +183,20 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
             </button>
           )}
 
-          {user.role === 'CHECKER' && pendingCount > 0 && (
+          {reviewableCount > 0 && (
             <button
               type="button"
               onClick={() => onNavigate('approvals')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap min-h-[40px]"
             >
               <Clock className="w-3.5 h-3.5" />
-              <span>Review {pendingCount} Pending</span>
+              <span>
+                {user.role === 'SUPERVISOR'
+                  ? `Recommend ${reviewableCount} Pending`
+                  : user.role === 'MANAGER'
+                  ? `Approve ${reviewableCount} Recommended`
+                  : `Review ${reviewableCount} Queued`}
+              </span>
             </button>
           )}
 
@@ -363,8 +391,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start sm:self-auto">
-            {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((st) => (
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start sm:self-auto">
+            {(['ALL', 'PENDING', 'RECOMMENDED', 'APPROVED', 'REJECTED'] as const).map((st) => (
               <button
                 key={st}
                 type="button"
@@ -395,7 +423,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                   <th className="py-2.5 px-3">Direction</th>
                   <th className="py-2.5 px-3">Counterparty</th>
                   <th className="py-2.5 px-3 text-right">Amount (LKR)</th>
-                  <th className="py-2.5 px-3">Dual Control</th>
+                  <th className="py-2.5 px-3">Governance Trail</th>
                   <th className="py-2.5 px-4">Status</th>
                 </tr>
               </thead>
@@ -434,14 +462,20 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                     <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
                       {formatLkr(m.totalAmount)}
                     </td>
-                    <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400">
-                      <div>Maker: {m.makerName}</div>
-                      {m.checkerName && <div>Checker: {m.checkerName}</div>}
+                    <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5">
+                      <div>User: {m.makerName}</div>
+                      {m.supervisorName && <div>Supervisor: {m.supervisorName}</div>}
+                      {m.checkerName && <div>Manager: {m.checkerName}</div>}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       {m.status === 'APPROVED' && (
                         <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                           <CheckCircle2 className="w-3.5 h-3.5" /> Approved
+                        </span>
+                      )}
+                      {m.status === 'RECOMMENDED' && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
+                          <ThumbsUp className="w-3.5 h-3.5" /> Recommended
                         </span>
                       )}
                       {m.status === 'PENDING' && (

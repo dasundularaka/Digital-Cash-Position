@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Check, Edit2, Plus, UserPlus, Users } from 'lucide-react';
+import { Building2, Check, Edit2, Lock, Plus, UserPlus, Users } from 'lucide-react';
 import { VaultBranch, VaultRole, VaultUserProfile } from '../../types/vault';
 import {
   adminCreateVaultUser,
   adminUpdateVaultUser,
+  isActorSuperAdmin,
   saveVaultBranch,
   subscribeToVaultUsers,
+  SYSTEM_OWNER_EMAIL,
 } from '../../services/vaultService';
+import { getRoleLabel } from '../../utils/vaultMath';
 
 interface AdminDirectoryViewProps {
   actor: VaultUserProfile;
@@ -18,18 +21,24 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   const [tab, setTab] = useState<'users' | 'branches'>('users');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const actorIsSuperAdmin = isActorSuperAdmin(actor);
+  const assignableRoles: VaultRole[] = actorIsSuperAdmin
+    ? ['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN']
+    : ['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN'];
+
   // Add Staff Modal
   const [showAddUser, setShowAddUser] = useState(false);
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newFullName, setNewFullName] = useState('');
   const [newEmployeeId, setNewEmployeeId] = useState('');
-  const [newRole, setNewRole] = useState<VaultRole>('MAKER');
+  const [newRole, setNewRole] = useState<VaultRole>('USER');
   const [newBranchCode, setNewBranchCode] = useState(branches[0]?.branchCode || '');
   const [creatingUser, setCreatingUser] = useState(false);
 
   // Edit Staff State
   const [editingUser, setEditingUser] = useState<VaultUserProfile | null>(null);
+  const [editingOriginalRole, setEditingOriginalRole] = useState<VaultRole>('USER');
   const [savingUser, setSavingUser] = useState(false);
 
   // Add/Edit Branch State
@@ -98,6 +107,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
           ...editingUser,
           branchName: br?.name || editingUser.branchName,
         },
+        previousRole: editingOriginalRole,
       });
       setEditingUser(null);
     } catch (err) {
@@ -160,6 +170,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     }
   };
 
+  const isTargetProtectedSuperAdmin = (u: VaultUserProfile) =>
+    !actorIsSuperAdmin &&
+    (u.role === 'SUPER_ADMIN' || u.email.toLowerCase().trim() === SYSTEM_OWNER_EMAIL);
+
   return (
     <div className="space-y-6">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -168,7 +182,8 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             Branch &amp; Vault Role Administration
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Assign Maker, Checker, and Admin permissions and manage synchronized bank branches.
+            Assign User, Supervisor, Manager, and Admin permissions. Super Admin records are
+            protected and editable only by the System Owner.
           </p>
         </div>
 
@@ -177,7 +192,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             <button
               type="button"
               onClick={() => setTab('users')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                 tab === 'users'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -189,7 +204,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             <button
               type="button"
               onClick={() => setTab('branches')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                 tab === 'branches'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -237,7 +252,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                   <th className="py-2.5 px-4">Staff Member</th>
                   <th className="py-2.5 px-3">Employee ID</th>
                   <th className="py-2.5 px-3">Branch</th>
-                  <th className="py-2.5 px-3">Vault Role</th>
+                  <th className="py-2.5 px-3">System Role</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
@@ -250,58 +265,80 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                     </td>
                   </tr>
                 )}
-                {users.map((u) => (
-                  <tr key={u.docId || u.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900 dark:text-white">{u.fullName}</div>
-                      <div className="text-[11px] text-slate-500">{u.email}</div>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300">
-                      {u.employeeId}
-                    </td>
-                    <td className="py-3 px-3">
-                      {u.branchCode ? (
-                        <>
-                          <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                            {u.branchCode}
-                          </span>{' '}
-                          <span className="text-slate-500">· {u.branchName}</span>
-                        </>
-                      ) : (
-                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                          Unassigned
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 font-mono font-bold text-teal-700 dark:text-teal-400">
-                      {u.role}
-                    </td>
-                    <td className="py-3 px-3">
-                      <span
-                        className={`font-semibold ${
-                          u.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'
+                {users.map((u) => {
+                  const protectedOwner = isTargetProtectedSuperAdmin(u);
+                  return (
+                    <tr key={u.docId || u.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900 dark:text-white">{u.fullName}</div>
+                        <div className="text-[11px] text-slate-500">{u.email}</div>
+                      </td>
+                      <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300">
+                        {u.employeeId}
+                      </td>
+                      <td className="py-3 px-3">
+                        {u.branchCode ? (
+                          <>
+                            <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                              {u.branchCode}
+                            </span>{' '}
+                            <span className="text-slate-500">· {u.branchName}</span>
+                          </>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                            System-Wide
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className={`py-3 px-3 font-semibold ${
+                          u.role === 'SUPER_ADMIN'
+                            ? 'text-indigo-700 dark:text-indigo-400'
+                            : 'text-teal-700 dark:text-teal-400'
                         }`}
                       >
-                        {u.active ? 'Active' : 'Suspended'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingUser({
-                            ...u,
-                            branchCode: u.branchCode || branches[0]?.branchCode || '',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-                      >
-                        <Edit2 className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        {getRoleLabel(u.role)}
+                        {u.role === 'SUPER_ADMIN' && (
+                          <span className="ml-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            · Owner
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`font-semibold ${
+                            u.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Suspended'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {protectedOwner ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            <Lock className="w-3 h-3" />
+                            <span>Protected</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingOriginalRole(u.role);
+                              setEditingUser({
+                                ...u,
+                                branchCode: u.branchCode || branches[0]?.branchCode || '',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -358,7 +395,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Provision New Vault Officer
+              Provision New Staff Account
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -408,15 +445,17 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold mb-1">Vault Role</label>
+                <label className="block text-xs font-semibold mb-1">System Role</label>
                 <select
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value as VaultRole)}
                   className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="MAKER">MAKER (Vault Custodian 1)</option>
-                  <option value="CHECKER">CHECKER (Vault Approver 2)</option>
-                  <option value="ADMIN">ADMIN (Branch/System Admin)</option>
+                  {assignableRoles.map((r) => (
+                    <option key={r} value={r}>
+                      {getRoleLabel(r)}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -502,9 +541,11 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                   }
                   className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="MAKER">MAKER</option>
-                  <option value="CHECKER">CHECKER</option>
-                  <option value="ADMIN">ADMIN</option>
+                  {assignableRoles.map((r) => (
+                    <option key={r} value={r}>
+                      {getRoleLabel(r)}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -521,9 +562,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                       {b.branchCode} — {b.name}
                     </option>
                   ))}
-                  {!branches.some((b) => b.branchCode === editingUser.branchCode) && (
-                    <option value={editingUser.branchCode}>{editingUser.branchCode}</option>
-                  )}
+                  {editingUser.branchCode &&
+                    !branches.some((b) => b.branchCode === editingUser.branchCode) && (
+                      <option value={editingUser.branchCode}>{editingUser.branchCode}</option>
+                    )}
                 </select>
               </div>
             </div>

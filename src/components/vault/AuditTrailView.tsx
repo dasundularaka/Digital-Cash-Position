@@ -2,29 +2,37 @@ import React, { useEffect, useState } from 'react';
 import { History, Search } from 'lucide-react';
 import { VaultAuditLog } from '../../types/vault';
 import { subscribeToBranchAuditLogs } from '../../services/vaultService';
-import { formatFirestoreTimestamp, formatLkr } from '../../utils/vaultMath';
+import { formatFirestoreTimestamp, formatLkr, getRoleLabel } from '../../utils/vaultMath';
 
 interface AuditTrailViewProps {
   branchCode: string;
   selectedDate: string;
+  canViewAllBranches?: boolean;
 }
 
-export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, selectedDate }) => {
+export const AuditTrailView: React.FC<AuditTrailViewProps> = ({
+  branchCode,
+  selectedDate,
+  canViewAllBranches = false,
+}) => {
   const [logs, setLogs] = useState<VaultAuditLog[]>([]);
   const [filterDateOnly, setFilterDateOnly] = useState(true);
+  const [scopeAllBranches, setScopeAllBranches] = useState(false);
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const activeScope = canViewAllBranches && scopeAllBranches ? 'ALL' : branchCode;
 
   useEffect(() => {
     setErrorMsg(null);
     const unsub = subscribeToBranchAuditLogs(
-      branchCode,
+      activeScope,
       filterDateOnly ? selectedDate : null,
       setLogs,
       setErrorMsg
     );
     return () => unsub();
-  }, [branchCode, selectedDate, filterDateOnly]);
+  }, [activeScope, selectedDate, filterDateOnly]);
 
   const filtered = logs.filter((l) => {
     if (!search.trim()) return true;
@@ -33,6 +41,8 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
       l.action.toLowerCase().includes(q) ||
       l.actorName.toLowerCase().includes(q) ||
       l.actorEmployeeId.toLowerCase().includes(q) ||
+      (l.actorEmail || '').toLowerCase().includes(q) ||
+      (l.actedAsRole || '').toLowerCase().includes(q) ||
       l.summary.toLowerCase().includes(q)
     );
   });
@@ -43,10 +53,13 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <History className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-            <span>Immutable Vault Audit Trail ({branchCode})</span>
+            <span>
+              Immutable Audit Trail ({activeScope === 'ALL' ? 'All Branches & System' : branchCode})
+            </span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Append-only Firestore ledger; updates and deletions are blocked at database level.
+            Append-only Firestore ledger recording server timestamps, user details, and View-As
+            context.
           </p>
         </div>
 
@@ -57,16 +70,43 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search actor, action, ref..."
+              placeholder="Search actor, email, action..."
               className="min-h-[38px] pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
+
+          {canViewAllBranches && (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setScopeAllBranches(false)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  !scopeAllBranches
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {branchCode}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeAllBranches(true)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  scopeAllBranches
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                All System
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             <button
               type="button"
               onClick={() => setFilterDateOnly(true)}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                 filterDateOnly
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -77,7 +117,7 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
             <button
               type="button"
               onClick={() => setFilterDateOnly(false)}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                 !filterDateOnly
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -106,8 +146,8 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-950/30">
                   <th className="py-2.5 px-4">Timestamp</th>
-                  <th className="py-2.5 px-3">Action</th>
-                  <th className="py-2.5 px-3">Actor</th>
+                  <th className="py-2.5 px-3">Action / Scope</th>
+                  <th className="py-2.5 px-3">Actor &amp; Role Context</th>
                   <th className="py-2.5 px-3">Summary</th>
                   <th className="py-2.5 px-4 text-right">Amount</th>
                 </tr>
@@ -118,15 +158,27 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ branchCode, sele
                     <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {formatFirestoreTimestamp(log.createdAt)}
                     </td>
-                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                      {log.action}
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {log.action}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">{log.branchCode}</div>
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <div className="font-semibold text-slate-900 dark:text-white">
                         {log.actorName}
+                        {log.actorEmail ? (
+                          <span className="font-normal text-slate-500"> · {log.actorEmail}</span>
+                        ) : null}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {log.actorEmployeeId} · {log.actorRole}
+                        {log.actorEmployeeId} · {getRoleLabel(log.actorRole)}
+                        {log.actedAsRole && log.actedAsRole !== log.actorRole && (
+                          <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                            {' '}
+                            · View as {getRoleLabel(log.actedAsRole)}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-md">

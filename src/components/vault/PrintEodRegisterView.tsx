@@ -307,18 +307,18 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
           )}
         </div>
 
-        {/* Formal Dual-Custody Physical Sign-Off Footer */}
-        <div className="print-avoid-break border-t-2 border-slate-900 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
+        {/* Formal Three-Tier Governance Sign-Off Footer */}
+        <div className="print-avoid-break border-t-2 border-slate-900 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
             <div className="font-bold text-slate-900">
-              Prepared &amp; Counted By (Vault Maker / Custodian 1)
+              1. Prepared &amp; Counted By (User)
             </div>
             <div className="text-[11px] space-y-0.5 text-slate-700">
               <div>
                 <strong>Digital Stamp:</strong>{' '}
                 {dailyBalance?.countedByName
                   ? `${dailyBalance.countedByName} (${dailyBalance.countedByEmployeeId})`
-                  : 'Pending Maker Count'}
+                  : 'Pending User Count'}
               </div>
               <div>
                 <strong>Timestamp:</strong>{' '}
@@ -329,21 +329,46 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
             </div>
             <div className="pt-6 border-b border-slate-500" />
             <div className="flex justify-between text-[10px] text-slate-600">
-              <span>Custodian 1 Signature</span>
+              <span>User Signature</span>
               <span>Date / Time</span>
             </div>
           </div>
 
           <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
             <div className="font-bold text-slate-900">
-              Verified &amp; Locked By (Vault Checker / Custodian 2)
+              2. Recommended By (Supervisor)
+            </div>
+            <div className="text-[11px] space-y-0.5 text-slate-700">
+              <div>
+                <strong>Digital Stamp:</strong>{' '}
+                {dailyBalance?.supervisorName
+                  ? `${dailyBalance.supervisorName} (${dailyBalance.supervisorEmployeeId})`
+                  : 'Pending Recommendation'}
+              </div>
+              <div>
+                <strong>Timestamp:</strong>{' '}
+                <span className="font-mono">
+                  {formatFirestoreTimestamp(dailyBalance?.recommendedAt)}
+                </span>
+              </div>
+            </div>
+            <div className="pt-6 border-b border-slate-500" />
+            <div className="flex justify-between text-[10px] text-slate-600">
+              <span>Supervisor Signature</span>
+              <span>Date / Time</span>
+            </div>
+          </div>
+
+          <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
+            <div className="font-bold text-slate-900">
+              3. Approved &amp; Locked By (Manager)
             </div>
             <div className="text-[11px] space-y-0.5 text-slate-700">
               <div>
                 <strong>Digital Stamp:</strong>{' '}
                 {dailyBalance?.checkerName
                   ? `${dailyBalance.checkerName} (${dailyBalance.checkerEmployeeId})`
-                  : 'Pending Checker Verification'}
+                  : 'Pending Manager Lock'}
               </div>
               <div>
                 <strong>Timestamp:</strong>{' '}
@@ -354,7 +379,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
             </div>
             <div className="pt-6 border-b border-slate-500" />
             <div className="flex justify-between text-[10px] text-slate-600">
-              <span>Custodian 2 / Manager Signature</span>
+              <span>Manager Signature</span>
               <span>Branch Vault Seal</span>
             </div>
           </div>

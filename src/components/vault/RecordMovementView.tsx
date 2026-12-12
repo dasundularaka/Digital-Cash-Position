@@ -10,6 +10,7 @@ import {
   calculateBookTotalLkr,
   createEmptyDenominationCounts,
   formatLkr,
+  getRoleLabel,
   VAULT_BOOKS,
 } from '../../utils/vaultMath';
 import { DenominationMatrixInput } from './DenominationMatrixInput';
@@ -62,7 +63,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
   const [hasInvalidValues, setHasInvalidValues] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const canMake = user.role === 'MAKER' && !isDayClosed;
+  const canMake = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isDayClosed;
   const totalAmount = calculateBookTotalLkr(bookType, counts);
 
   const handleBookChange = (nextBook: VaultBookType) => {
@@ -83,7 +84,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       setErrorMsg(
         isDayClosed
           ? 'This business date is CLOSED & LOCKED. No further movements are permitted.'
-          : 'Dual Control: Only MAKER users assigned to this branch can initiate vault movements.'
+          : 'Only User or Super Admin officers can submit vault cash movements.'
       );
       return;
     }
@@ -133,7 +134,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
           All entries are submitted as <strong className="text-amber-600 dark:text-amber-400">PENDING</strong>{' '}
-          and require independent Checker verification before affecting vault balances.
+          and require Supervisor recommendation followed by Manager approval before affecting vault balances.
         </p>
 
         {isDayClosed && (
@@ -146,12 +147,12 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           </div>
         )}
 
-        {!isDayClosed && user.role !== 'MAKER' && (
+        {!isDayClosed && user.role !== 'USER' && user.role !== 'SUPER_ADMIN' && (
           <div className="mt-4 p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-200">
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>
-              You are signed in as <strong>{user.role}</strong>. Dual-control rules restrict
-              movement creation strictly to <strong>MAKER</strong> officers.
+              You are viewing as <strong>{getRoleLabel(user.role)}</strong>. Movement submission is
+              permitted only for <strong>User</strong> or <strong>Super Admin</strong>.
             </span>
           </div>
         )}
@@ -314,7 +315,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
             <Send className="w-4 h-4" />
-            <span>{submitting ? 'Submitting to Checker...' : 'Submit for Checker Approval'}</span>
+            <span>{submitting ? 'Submitting...' : 'Submit to Supervisor'}</span>
           </button>
         </div>
       </form>

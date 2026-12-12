@@ -6,6 +6,7 @@ import {
   Clock,
   Lock,
   ShieldAlert,
+  ThumbsUp,
   XCircle,
 } from 'lucide-react';
 import { VaultMovement, VaultUserProfile } from '../../types/vault';
@@ -16,9 +17,15 @@ import {
   formatPieces,
   getBookMeta,
   getDenominationsForBook,
+  getRoleLabel,
   isCoinDenominationForBook,
 } from '../../utils/vaultMath';
-import { approveVaultMovement, rejectVaultMovement } from '../../services/vaultService';
+import {
+  approveVaultMovement,
+  isActorSuperAdmin,
+  recommendVaultMovement,
+  rejectVaultMovement,
+} from '../../services/vaultService';
 
 interface ApprovalQueueViewProps {
   user: VaultUserProfile;
@@ -38,8 +45,28 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   const [rejectReason, setRejectReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const pending = movements.filter((m) => m.status === 'PENDING');
-  const reviewed = movements.filter((m) => m.status !== 'PENDING');
+  const actorIsSuperAdmin = isActorSuperAdmin(user);
+  const canRecommendRole = user.role === 'SUPERVISOR' || user.role === 'SUPER_ADMIN';
+  const canApproveRole = user.role === 'MANAGER' || user.role === 'SUPER_ADMIN';
+
+  const queueItems = movements.filter(
+    (m) => m.status === 'PENDING' || m.status === 'RECOMMENDED'
+  );
+  const completedItems = movements.filter(
+    (m) => m.status === 'APPROVED' || m.status === 'REJECTED'
+  );
+
+  const handleRecommend = async (m: VaultMovement) => {
+    setActionError(null);
+    setBusyId(m.id);
+    try {
+      await recommendVaultMovement({ movement: m, supervisor: user });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Recommendation failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleApprove = async (m: VaultMovement) => {
     setActionError(null);
@@ -76,14 +103,15 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Dual-Control Approval Queue ({selectedDate})
+            Multi-Tier Approval Queue ({selectedDate})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Live real-time queue. Submissions by Makers appear instantaneously for Checker sign-off.
+            Stage 1: Supervisor recommends PENDING entries · Stage 2: Manager approves RECOMMENDED
+            entries.
           </p>
         </div>
         <div className="text-xs font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
-          {pending.length} Pending Review
+          {queueItems.length} Awaiting Action
         </div>
       </div>
 
@@ -94,13 +122,13 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         </div>
       )}
 
-      {user.role !== 'CHECKER' && (
+      {!canRecommendRole && !canApproveRole && (
         <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-200">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>
-            You are signed in as <strong>{user.role}</strong>. Only an active{' '}
-            <strong>CHECKER</strong> in branch <strong>{user.branchCode}</strong> (different from
-            the Maker) can approve or reject pending movements.
+            You are viewing as <strong>{getRoleLabel(user.role)}</strong>. Only a{' '}
+            <strong>Supervisor</strong> (Recommend), <strong>Manager</strong> (Approve), or{' '}
+            <strong>Super Admin</strong> can action queued movements.
           </span>
         </div>
       )}
@@ -111,22 +139,33 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         </div>
       )}
 
-      {/* Pending Movements */}
-      {pending.length === 0 ? (
+      {/* Pending & Recommended Movements */}
+      {queueItems.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
           <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
           <div className="text-sm font-semibold text-slate-900 dark:text-white">
             All Vault Movements Reviewed
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            No pending entries awaiting Checker authorization for {selectedDate}.
+            No pending or recommended entries awaiting action for {selectedDate}.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {pending.map((m) => {
-            const isSelfSubmission = m.makerUid === user.uid;
-            const canAct = user.role === 'CHECKER' && !isDayClosed && !isSelfSubmission;
+          {queueItems.map((m) => {
+            const isPending = m.status === 'PENDING';
+            const isRecommended = m.status === 'RECOMMENDED';
+            const isSelfMaker = m.makerUid === user.uid;
+            const isSelfSupervisor = m.supervisorUid === user.uid;
+            const dualControlBlocked =
+              !actorIsSuperAdmin &&
+              ((isPending && isSelfMaker) ||
+                (isRecommended && (isSelfMaker || isSelfSupervisor)));
+
+            const showSupervisorActions = isPending && canRecommendRole;
+            const showManagerActions = isRecommended && canApproveRole;
+            const canAct = !isDayClosed && !dualControlBlocked && (showSupervisorActions || showManagerActions);
+
             const denoms = getDenominationsForBook(m.bookType).filter(
               (d) => Number(m.denominations?.[String(d)] ?? 0) > 0
             );
@@ -161,6 +200,16 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                         )}
                         {m.direction}
                       </span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`font-mono font-bold ${
+                          isRecommended
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {isRecommended ? 'RECOMMENDED' : 'PENDING RECOMMENDATION'}
+                      </span>
                     </div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
                       {m.category} — {m.counterparty}
@@ -169,6 +218,12 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                       Submitted by {m.makerName} ({m.makerEmployeeId}) ·{' '}
                       {formatFirestoreTimestamp(m.createdAt)}
                     </div>
+                    {isRecommended && m.supervisorName && (
+                      <div className="text-xs text-indigo-700 dark:text-indigo-400 font-medium">
+                        Recommended by {m.supervisorName} ({m.supervisorEmployeeId}) ·{' '}
+                        {formatFirestoreTimestamp(m.recommendedAt)}
+                      </div>
+                    )}
                     {m.remarks && (
                       <p className="text-xs text-slate-600 dark:text-slate-300 pt-1">
                         Note: {m.remarks}
@@ -248,19 +303,24 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {isSelfSubmission ? (
+                      {dualControlBlocked ? (
                         <span className="text-rose-600 dark:text-rose-400 font-medium">
-                          Dual Control Lock: You cannot review your own submission.
+                          Dual Control Lock: You cannot review your own submission or recommendation.
                         </span>
-                      ) : (
+                      ) : isPending ? (
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3.5 h-3.5 text-amber-500" />
-                          Awaiting Checker Verification
+                          Awaiting Supervisor Recommendation
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          Recommended · Awaiting Manager Final Approval
                         </span>
                       )}
                     </div>
 
-                    {user.role === 'CHECKER' && (
+                    {(showSupervisorActions || showManagerActions) && (
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -269,20 +329,37 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                             setRejectingId(m.id);
                             setRejectReason('');
                           }}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer"
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Reject</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={!canAct || busyId === m.id}
-                          onClick={() => handleApprove(m)}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{busyId === m.id ? 'Approving...' : 'Approve Movement'}</span>
-                        </button>
+
+                        {showSupervisorActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === m.id}
+                            onClick={() => handleRecommend(m)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <ThumbsUp className="w-3.5 h-3.5" />
+                            <span>
+                              {busyId === m.id ? 'Recommending...' : 'Recommend Movement'}
+                            </span>
+                          </button>
+                        )}
+
+                        {showManagerActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === m.id}
+                            onClick={() => handleApprove(m)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{busyId === m.id ? 'Approving...' : 'Approve Movement'}</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -293,14 +370,14 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         </div>
       )}
 
-      {/* Reviewed Today */}
-      {reviewed.length > 0 && (
+      {/* Completed Today */}
+      {completedItems.length > 0 && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300">
-            Reviewed Movements ({reviewed.length})
+            Completed Movements ({completedItems.length})
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {reviewed.map((m) => (
+            {completedItems.map((m) => (
               <div
                 key={m.id}
                 className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
@@ -311,6 +388,11 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                   </span>{' '}
                   <span className="text-slate-500">· {getBookMeta(m.bookType).shortLabel} ·</span>{' '}
                   <span className="text-slate-700 dark:text-slate-300">{m.category}</span>
+                  {m.supervisorName && (
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Recommended by {m.supervisorName}
+                    </div>
+                  )}
                   {m.rejectionReason && (
                     <div className="text-rose-600 dark:text-rose-400 mt-0.5">
                       Reason: {m.rejectionReason}

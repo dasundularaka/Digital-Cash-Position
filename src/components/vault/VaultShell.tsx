@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Calculator,
   CheckSquare,
+  Eye,
   History,
   Landmark,
   LayoutDashboard,
@@ -10,6 +11,7 @@ import {
   Menu,
   Moon,
   Printer,
+  RotateCcw,
   Shield,
   Sun,
   WifiOff,
@@ -23,6 +25,7 @@ import {
   FourBookCounts,
   VaultBranch,
   VaultMovement,
+  VaultRole,
 } from '../../types/vault';
 import {
   fetchEffectiveOpeningBalance,
@@ -36,9 +39,11 @@ import {
   computeBookReconciliation,
   computeExpectedClosingBooks,
   createEmptyFourBookCounts,
+  getRoleLabel,
   getTodayDateStr,
   normalizeFourBookCounts,
   VAULT_BOOKS,
+  VAULT_ROLES_ORDER,
 } from '../../utils/vaultMath';
 import { CashPositionOverview } from './CashPositionOverview';
 import { RecordMovementView } from './RecordMovementView';
@@ -68,7 +73,17 @@ const TAB_LABELS: Record<VaultTab, string> = {
 };
 
 export const VaultShell: React.FC = () => {
-  const { currentUser, userProfile, logout, isAdmin } = useAuth();
+  const {
+    currentUser,
+    userProfile,
+    actingProfile,
+    logout,
+    isSuperAdmin,
+    isAdmin,
+    effectiveRole,
+    viewAsRole,
+    setViewAsRole,
+  } = useAuth();
   const { isDark, updateThemePreferences } = useTheme();
   const isOnline = useOnlineStatus();
 
@@ -86,8 +101,10 @@ export const VaultShell: React.FC = () => {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [openingNonce, setOpeningNonce] = useState(0);
 
+  const hasMultiBranchAccess = isSuperAdmin || isAdmin;
+
   const activeBranchCode = useMemo(() => {
-    if (isAdmin) {
+    if (hasMultiBranchAccess) {
       if (adminBranchCode && branches.some((b) => b.branchCode === adminBranchCode)) {
         return adminBranchCode;
       }
@@ -97,7 +114,7 @@ export const VaultShell: React.FC = () => {
       return branches[0]?.branchCode || userProfile?.branchCode || '';
     }
     return userProfile?.branchCode || '';
-  }, [isAdmin, adminBranchCode, branches, userProfile?.branchCode]);
+  }, [hasMultiBranchAccess, adminBranchCode, branches, userProfile?.branchCode]);
 
   const activeBranchName = useMemo(() => {
     if (!activeBranchCode) return 'Unassigned Branch';
@@ -108,6 +125,25 @@ export const VaultShell: React.FC = () => {
     }
     return activeBranchCode;
   }, [branches, activeBranchCode, userProfile]);
+
+  const effectiveActor = useMemo(() => {
+    if (!actingProfile) return null;
+    if (hasMultiBranchAccess && activeBranchCode) {
+      return {
+        ...actingProfile,
+        branchCode: activeBranchCode,
+        branchName: activeBranchName,
+      };
+    }
+    return actingProfile;
+  }, [actingProfile, hasMultiBranchAccess, activeBranchCode, activeBranchName]);
+
+  // If Super Admin views as a non-Admin role while currently on the Admin tab, switch cleanly back to overview
+  useEffect(() => {
+    if (activeTab === 'admin' && !isAdmin) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, isAdmin]);
 
   // Subscribe to real Branches directory
   useEffect(() => {
@@ -126,11 +162,11 @@ export const VaultShell: React.FC = () => {
 
   // Load opening balance when branch, date, or opening doc changes
   const refreshOpening = useCallback(async () => {
-    if (!branchesLoaded && isAdmin) return;
+    if (!branchesLoaded && hasMultiBranchAccess) return;
     const res = await fetchEffectiveOpeningBalance(activeBranchCode, selectedDate);
     setOpeningBooks(res.books);
     setOpeningSourceLabel(res.sourceLabel);
-  }, [activeBranchCode, selectedDate, branchesLoaded, isAdmin]);
+  }, [activeBranchCode, selectedDate, branchesLoaded, hasMultiBranchAccess]);
 
   useEffect(() => {
     void refreshOpening();
@@ -138,7 +174,7 @@ export const VaultShell: React.FC = () => {
 
   // Real-time listeners for movements, daily balance, and opening stock scoped strictly by branchCode + date
   useEffect(() => {
-    if (!branchesLoaded && isAdmin) return;
+    if (!branchesLoaded && hasMultiBranchAccess) return;
     setSyncError(null);
     const unsubMovements = subscribeToBranchMovements(
       activeBranchCode,
@@ -160,7 +196,7 @@ export const VaultShell: React.FC = () => {
       unsubBalance();
       unsubOpening();
     };
-  }, [activeBranchCode, selectedDate, branchesLoaded, isAdmin]);
+  }, [activeBranchCode, selectedDate, branchesLoaded, hasMultiBranchAccess]);
 
   // If the day is CLOSED, use the frozen openingBooks snapshot from dailyBalance; otherwise use carried-forward opening
   const effectiveOpeningBooks = useMemo(() => {
@@ -207,14 +243,24 @@ export const VaultShell: React.FC = () => {
     [effectiveOpeningBooks, approvedIssuedBooks, approvedLodgedBooks, physicalCountBooks]
   );
 
-  const pendingCount = useMemo(
-    () => movements.filter((m) => m.status === 'PENDING').length,
+  const unapprovedMovementCount = useMemo(
+    () => movements.filter((m) => m.status === 'PENDING' || m.status === 'RECOMMENDED').length,
     [movements]
   );
 
+  const queueBadgeCount = useMemo(() => {
+    if (effectiveRole === 'SUPERVISOR') {
+      return movements.filter((m) => m.status === 'PENDING').length;
+    }
+    if (effectiveRole === 'MANAGER') {
+      return movements.filter((m) => m.status === 'RECOMMENDED').length;
+    }
+    return unapprovedMovementCount;
+  }, [effectiveRole, movements, unapprovedMovementCount]);
+
   const isDayClosed = dailyBalance?.status === 'CLOSED';
 
-  if (!userProfile) return null;
+  if (!userProfile || !effectiveActor) return null;
 
   const navItems: Array<{
     id: VaultTab;
@@ -229,7 +275,7 @@ export const VaultShell: React.FC = () => {
       id: 'approvals',
       label: 'Approval Queue',
       icon: CheckSquare,
-      badge: pendingCount > 0 ? pendingCount : undefined,
+      badge: queueBadgeCount > 0 ? queueBadgeCount : undefined,
     },
     { id: 'eod', label: 'Physical Count & EOD', icon: Calculator },
     { id: 'print', label: 'Print EOD Register', icon: Printer },
@@ -246,10 +292,10 @@ export const VaultShell: React.FC = () => {
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
       <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
             <Landmark className="w-4 h-4" />
           </div>
-          <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate">
+          <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate font-display">
             Digital Cash Position
           </span>
         </div>
@@ -269,8 +315,13 @@ export const VaultShell: React.FC = () => {
           {userProfile.fullName}
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-          {userProfile.employeeId} · {userProfile.role}
+          {userProfile.employeeId} · {getRoleLabel(userProfile.role)}
         </div>
+        {isSuperAdmin && viewAsRole && (
+          <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+            Viewing as: {getRoleLabel(viewAsRole)}
+          </div>
+        )}
         <div className="text-[11px] text-teal-700 dark:text-teal-400 font-medium truncate">
           {activeBranchCode ? `${activeBranchCode} · ${activeBranchName}` : 'No Branch Assigned'}
         </div>
@@ -290,7 +341,7 @@ export const VaultShell: React.FC = () => {
                 onClick={() => handleSelectTab(item.id)}
                 className={`w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                    ? 'bg-slate-900 dark:bg-indigo-600 text-white'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -321,7 +372,7 @@ export const VaultShell: React.FC = () => {
           onClick={() =>
             updateThemePreferences({ mode: isDark ? 'light' : 'dark' })
           }
-          className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
         >
           {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           <span>{isDark ? 'Light Appearance' : 'Dark Appearance'}</span>
@@ -330,7 +381,7 @@ export const VaultShell: React.FC = () => {
         <button
           type="button"
           onClick={() => logout()}
-          className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+          className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer whitespace-nowrap"
         >
           <LogOut className="w-4 h-4" />
           <span>Sign Out</span>
@@ -386,7 +437,7 @@ export const VaultShell: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
             {!isOnline && (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
                 <WifiOff className="w-3 h-3" />
@@ -394,12 +445,32 @@ export const VaultShell: React.FC = () => {
               </span>
             )}
 
-            {isAdmin && branches.length > 0 && (
+            {/* Super Admin View-As Role Switcher (client-only; DB role stays SUPER_ADMIN) */}
+            {isSuperAdmin && (
+              <div className="flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 hidden sm:block shrink-0" />
+                <select
+                  aria-label="View as role"
+                  value={effectiveRole || 'SUPER_ADMIN'}
+                  onChange={(e) => setViewAsRole(e.target.value as VaultRole)}
+                  className="h-9 px-2 text-xs font-semibold rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200 cursor-pointer"
+                >
+                  {VAULT_ROLES_ORDER.map((r) => (
+                    <option key={r} value={r}>
+                      View as: {getRoleLabel(r)}
+                      {r === 'SUPER_ADMIN' ? ' (Owner)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {hasMultiBranchAccess && branches.length > 0 && (
               <select
                 aria-label="Switch branch view"
                 value={activeBranchCode}
                 onChange={(e) => setAdminBranchCode(e.target.value)}
-                className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[135px] sm:max-w-[240px]"
+                className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[135px] sm:max-w-[220px]"
               >
                 {branches.map((b) => (
                   <option key={b.id} value={b.branchCode}>
@@ -420,12 +491,33 @@ export const VaultShell: React.FC = () => {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+          {isSuperAdmin && viewAsRole && (
+            <div className="no-print px-4 py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+              <div>
+                <strong>View-As Active: {getRoleLabel(viewAsRole)}</strong>
+                <span className="mx-2 text-indigo-400">·</span>
+                <span>
+                  Database role remains <strong>Super Admin</strong>. Actions are logged with your
+                  System Owner identity and View-As role.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewAsRole('SUPER_ADMIN')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Exit View-As</span>
+              </button>
+            </div>
+          )}
+
           {syncError && (
             <div className="no-print p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
               <div>{syncError}</div>
               {syncError.includes('Security Rule Rejection') && !currentUser?.emailVerified && (
                 <div className="text-[11px] opacity-90">
-                  Your current session email is unverified. If signing in as Administrator or migrating a legacy staff account, sign out and use Google Sign-In, or confirm your role and branch assignment in Branch &amp; Users.
+                  Your current session email is unverified. If signing in as Super Admin or migrating a legacy staff account, sign out and use Google Sign-In, or confirm your role and branch assignment in Branch &amp; Users.
                 </div>
               )}
             </div>
@@ -439,7 +531,7 @@ export const VaultShell: React.FC = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
                 {isAdmin
                   ? 'No bank branches exist in the Firestore directory yet. Add a branch under Branch & Users to start managing vault positions.'
-                  : 'Your staff profile does not have a branch assignment yet. Ask an Administrator to assign your branch in Branch & Users.'}
+                  : 'Your staff profile does not have a branch assignment yet. Ask an Admin or Super Admin to assign your branch in Branch & Users.'}
               </p>
               {isAdmin && (
                 <button
@@ -455,7 +547,7 @@ export const VaultShell: React.FC = () => {
             <>
               {activeTab === 'overview' && (
                 <CashPositionOverview
-                  user={userProfile}
+                  user={effectiveActor}
                   branchCode={activeBranchCode}
                   branchName={activeBranchName}
                   selectedDate={selectedDate}
@@ -471,7 +563,7 @@ export const VaultShell: React.FC = () => {
 
               {activeTab === 'movements' && (
                 <RecordMovementView
-                  user={userProfile}
+                  user={effectiveActor}
                   selectedDate={selectedDate}
                   isDayClosed={isDayClosed}
                   onSubmitted={() => setActiveTab('overview')}
@@ -480,7 +572,7 @@ export const VaultShell: React.FC = () => {
 
               {activeTab === 'approvals' && (
                 <ApprovalQueueView
-                  user={userProfile}
+                  user={effectiveActor}
                   selectedDate={selectedDate}
                   movements={movements}
                   isDayClosed={isDayClosed}
@@ -489,21 +581,21 @@ export const VaultShell: React.FC = () => {
 
               {activeTab === 'eod' && (
                 <PhysicalCountEodView
-                  user={userProfile}
+                  user={effectiveActor}
                   selectedDate={selectedDate}
                   openingBooks={effectiveOpeningBooks}
                   approvedIssuedBooks={approvedIssuedBooks}
                   approvedLodgedBooks={approvedLodgedBooks}
                   expectedClosingBooks={expectedClosingBooks}
                   dailyBalance={dailyBalance}
-                  pendingCount={pendingCount}
+                  pendingCount={unapprovedMovementCount}
                   onOpenPrintView={() => setActiveTab('print')}
                 />
               )}
 
               {activeTab === 'print' && (
                 <PrintEodRegisterView
-                  user={userProfile}
+                  user={effectiveActor}
                   branchCode={activeBranchCode}
                   branchName={activeBranchName}
                   selectedDate={selectedDate}
@@ -514,11 +606,15 @@ export const VaultShell: React.FC = () => {
               )}
 
               {activeTab === 'audit' && (
-                <AuditTrailView branchCode={activeBranchCode} selectedDate={selectedDate} />
+                <AuditTrailView
+                  branchCode={activeBranchCode}
+                  selectedDate={selectedDate}
+                  canViewAllBranches={isSuperAdmin || isAdmin}
+                />
               )}
 
               {activeTab === 'admin' && isAdmin && (
-                <AdminDirectoryView actor={userProfile} branches={branches} />
+                <AdminDirectoryView actor={effectiveActor} branches={branches} />
               )}
             </>
           )}
