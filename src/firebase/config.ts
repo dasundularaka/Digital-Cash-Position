@@ -8,7 +8,7 @@ import {
   type Firestore,
   type FirestoreSettings,
 } from 'firebase/firestore';
-import bundledConfig from '../firebase-applet-config.json';
+import bundledConfig from '../../firebase-applet-config.json';
 
 export const firebaseConfig = {
   apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || bundledConfig.apiKey,
