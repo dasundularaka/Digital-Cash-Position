@@ -59,6 +59,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
     createEmptyDenominationCounts('RUNNING_CASH')
   );
   const [submitting, setSubmitting] = useState(false);
+  const [hasInvalidValues, setHasInvalidValues] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const canMake = user.role === 'MAKER' && !isDayClosed;
@@ -87,8 +88,13 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       return;
     }
 
+    if (hasInvalidValues) {
+      setErrorMsg('Each entered LKR value must be an exact multiple of its denomination.');
+      return;
+    }
+
     if (totalAmount <= 0) {
-      setErrorMsg('Please enter at least one denomination quantity before submitting.');
+      setErrorMsg('Please enter at least one denomination LKR value before submitting.');
       return;
     }
 
@@ -279,12 +285,13 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           </div>
         </div>
 
-        {/* Denomination Calculator Matrix */}
+        {/* Value-First Denomination Calculator Matrix */}
         <DenominationMatrixInput
           bookType={bookType}
           counts={counts}
           onChange={setCounts}
           disabled={!canMake}
+          onValidationChange={setHasInvalidValues}
         />
 
         {errorMsg && (
@@ -303,7 +310,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
 
           <button
             type="submit"
-            disabled={!canMake || submitting || totalAmount <= 0}
+            disabled={!canMake || submitting || hasInvalidValues || totalAmount <= 0}
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
             <Send className="w-4 h-4" />

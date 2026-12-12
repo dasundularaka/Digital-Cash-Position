@@ -61,6 +61,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const [openingDraft, setOpeningDraft] = useState<FourBookCounts>(openingBooks);
   const [openingBookTab, setOpeningBookTab] = useState<VaultBookType>('RUNNING_CASH');
   const [savingOpening, setSavingOpening] = useState(false);
+  const [hasInvalidOpeningValues, setHasInvalidOpeningValues] = useState(false);
 
   const grandOpening = reconciliations.reduce((s, r) => s + r.openingTotalLkr, 0);
   const grandIssued = reconciliations.reduce((s, r) => s + r.issuedTotalLkr, 0);
@@ -515,6 +516,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               <DenominationMatrixInput
                 bookType={openingBookTab}
                 counts={openingDraft[openingBookTab]}
+                onValidationChange={setHasInvalidOpeningValues}
                 onChange={(nextCounts) =>
                   setOpeningDraft((prev) => ({
                     ...prev,
@@ -534,7 +536,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={savingOpening}
+                disabled={savingOpening || hasInvalidOpeningValues}
                 onClick={handleSaveOpening}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
               >

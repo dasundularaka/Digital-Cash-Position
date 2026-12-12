@@ -153,6 +153,66 @@ export function formatPieces(count: number): string {
   return safe.toLocaleString('en-US');
 }
 
+export interface PackBreakdown {
+  majorCount: number;
+  minorCount: number;
+  looseCount: number;
+  totalPieces: number;
+  majorSize: number;
+  minorSize: number;
+  majorLabel: string;
+  minorLabel: string;
+  looseLabel: string;
+}
+
+export function computePackBreakdown(
+  totalPieces: number,
+  isCoin: boolean,
+  bagSize = 500,
+  rollSize = 50
+): PackBreakdown {
+  const safePieces = Number.isFinite(totalPieces) && totalPieces > 0 ? Math.floor(totalPieces) : 0;
+  const majorSize = isCoin ? Math.max(1, Math.floor(bagSize || 500)) : 1000;
+  const minorSize = isCoin ? Math.max(1, Math.floor(rollSize || 50)) : 100;
+
+  const majorCount = Math.floor(safePieces / majorSize);
+  const remAfterMajor = safePieces % majorSize;
+  const minorCount = Math.floor(remAfterMajor / minorSize);
+  const looseCount = remAfterMajor % minorSize;
+
+  return {
+    majorCount,
+    minorCount,
+    looseCount,
+    totalPieces: safePieces,
+    majorSize,
+    minorSize,
+    majorLabel: isCoin ? 'Bags' : 'Bundles',
+    minorLabel: isCoin ? 'Rolls' : 'Packets',
+    looseLabel: isCoin ? 'Coins' : 'Notes',
+  };
+}
+
+export function formatPackBreakdownShort(
+  totalPieces: number,
+  isCoin: boolean,
+  bagSize = 500,
+  rollSize = 50
+): string {
+  const b = computePackBreakdown(totalPieces, isCoin, bagSize, rollSize);
+  const parts: string[] = [];
+  if (b.majorCount > 0) {
+    parts.push(`${b.majorCount} ${isCoin ? (b.majorCount === 1 ? 'Bag' : 'Bags') : b.majorCount === 1 ? 'Bundle' : 'Bundles'}`);
+  }
+  if (b.minorCount > 0) {
+    parts.push(`${b.minorCount} ${isCoin ? (b.minorCount === 1 ? 'Roll' : 'Rolls') : b.minorCount === 1 ? 'Packet' : 'Packets'}`);
+  }
+  if (b.looseCount > 0 || parts.length === 0) {
+    parts.push(`${b.looseCount} ${isCoin ? (b.looseCount === 1 ? 'Coin' : 'Coins') : b.looseCount === 1 ? 'Note' : 'Notes'}`);
+  }
+  return parts.join(' · ');
+}
+
 export function aggregateApprovedMovementsByBook(
   movements: VaultMovement[]
 ): {

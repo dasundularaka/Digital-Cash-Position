@@ -12,9 +12,11 @@ import { VaultMovement, VaultUserProfile } from '../../types/vault';
 import {
   formatFirestoreTimestamp,
   formatLkr,
+  formatPackBreakdownShort,
   formatPieces,
   getBookMeta,
   getDenominationsForBook,
+  isCoinDenominationForBook,
 } from '../../utils/vaultMath';
 import { approveVaultMovement, rejectVaultMovement } from '../../services/vaultService';
 
@@ -182,10 +184,11 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                   </div>
                 </div>
 
-                {/* Denomination Breakdown */}
+                {/* Denomination & Pack Breakdown */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                   {denoms.map((d) => {
                     const qty = Number(m.denominations?.[String(d)] ?? 0);
+                    const isCoin = isCoinDenominationForBook(m.bookType, d);
                     return (
                       <div
                         key={d}
@@ -194,11 +197,14 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                         <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                           Rs. {d.toLocaleString('en-US')}
                         </div>
-                        <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
-                          {formatPieces(qty)} pcs
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                        <div className="text-xs font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
                           {formatLkr(qty * d, false)}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                          {formatPieces(qty)} {isCoin ? 'coins' : 'notes'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {formatPackBreakdownShort(qty, isCoin)}
                         </div>
                       </div>
                     );
