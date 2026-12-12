@@ -105,6 +105,7 @@ service cloud.firestore {
         && (!('branchName' in data) || data.branchName == null || (data.branchName is string && data.branchName.size() <= 120))
         && (!('branch' in data) || data.branch == null || (data.branch is string && data.branch.size() <= 120))
         && (!('active' in data) || data.active == null || (data.active is bool))
+        && (!('themePreference' in data) || data.themePreference == null || (data.themePreference is map && data.themePreference.size() <= 16))
         && (!('createdAt' in data) || isValidTimestampOrStrOrInt(data.createdAt))
         && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
     }
@@ -300,10 +301,12 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(branchId)
         && isValidBranchPayload(incoming())
+        && incoming().id == branchId
         && isVaultAdmin();
       allow update: if isSignedIn()
         && isValidId(branchId)
         && isValidBranchFields(incoming())
+        && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt'])
         && isVaultAdmin();
       allow delete: if isVaultAdmin();
@@ -366,12 +369,21 @@ service cloud.firestore {
     match /vault_openings/{branchCode} {
       allow get: if isValidBranchCode(branchCode) && (isVaultAdmin() || isBranchUser(branchCode));
       allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
-      allow create, update: if isSignedIn()
+      allow create: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidVaultOpening(incoming())
         && incoming().branchCode == branchCode
         && incoming().updatedByUid == request.auth.uid
         && (isVaultAdmin() || isMakerForBranch(branchCode));
+      allow update: if isSignedIn()
+        && isValidBranchCode(branchCode)
+        && isValidVaultOpening(incoming())
+        && incoming().branchCode == branchCode
+        && incoming().updatedByUid == request.auth.uid
+        && (
+          isVaultAdmin() ||
+          (isMakerForBranch(branchCode) && existing().totalLkr == 0 && !isDayClosed(branchCode, incoming().effectiveDate))
+        );
       allow delete: if false;
     }
 
@@ -450,7 +462,7 @@ service cloud.firestore {
         && incoming().get('checkerUid', null) == null
         && incoming().get('closedAt', null) == null;
 
-      // Maker can adjust count while not CLOSED; Checker locks day to CLOSED (must differ from countedByUid)
+      // Maker can adjust count while not CLOSED; Checker locks COUNT_SUBMITTED day to CLOSED (must differ from countedByUid)
       allow update: if isSignedIn()
         && isValidId(balanceId)
         && isValidDailyBalance(incoming())
@@ -463,6 +475,14 @@ service cloud.firestore {
         && (
           (
             isMakerForBranch(existing().branchCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+              'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
+              'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
+              'varianceRemarks', 'countedByUid', 'countedByName', 'countedByEmployeeId',
+              'countedAt', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+              'closedAt', 'verificationHash', 'updatedAt'
+            ])
             && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
             && incoming().countedByUid == request.auth.uid
             && incoming().get('checkerUid', null) == null
@@ -470,10 +490,16 @@ service cloud.firestore {
           ) ||
           (
             isCheckerForBranch(existing().branchCode)
+            && existing().status == 'COUNT_SUBMITTED'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+              'closedAt', 'verificationHash', 'updatedAt'
+            ])
             && incoming().status == 'CLOSED'
             && incoming().checkerUid == request.auth.uid
             && incoming().closedAt == request.time
-            && (existing().get('countedByUid', null) == null || existing().countedByUid != request.auth.uid)
+            && existing().get('countedByUid', null) != null
+            && existing().countedByUid != request.auth.uid
           )
         );
 
@@ -488,7 +514,8 @@ service cloud.firestore {
         && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().id == logId
-        && incoming().actorUid == request.auth.uid;
+        && incoming().actorUid == request.auth.uid
+        && (isVaultAdmin() || isBranchUser(incoming().branchCode));
       allow update, delete: if false;
     }
   }

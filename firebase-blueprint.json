@@ -6,30 +6,39 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
         "employeeId": { "type": "string", "maxLength": 40 },
+        "employeeNumber": { "type": "string", "maxLength": 40 },
         "fullName": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "branchName": { "type": "string", "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["MAKER", "CHECKER", "ADMIN"] },
         "active": { "type": "boolean" },
+        "themePreference": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["uid", "employeeId", "fullName", "email", "branchCode", "branchName", "role", "active"]
+      "required": ["email", "role"]
     },
     "Branch": {
       "title": "Bank Branch",
       "description": "Branch entity captured from institutional directory",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string", "maxLength": 128 },
         "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 120 },
         "address": { "type": "string", "maxLength": 240 },
         "telephone": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "maxLength": 160 },
-        "active": { "type": "boolean" }
+        "notes": { "type": "string", "maxLength": 400 },
+        "mapLink": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "branchCode", "name"]
     },
