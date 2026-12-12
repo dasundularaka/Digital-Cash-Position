@@ -251,7 +251,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                   </tr>
                 )}
                 {users.map((u) => (
-                  <tr key={u.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                  <tr key={u.docId || u.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900 dark:text-white">{u.fullName}</div>
                       <div className="text-[11px] text-slate-500">{u.email}</div>

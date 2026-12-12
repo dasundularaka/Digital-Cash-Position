@@ -76,13 +76,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (snap.exists()) {
       const raw = snap.data() as Record<string, any>;
-      const mapped = mapRawUserToVaultProfile(snap.id, raw, branches);
+      const mapped = {
+        ...mapRawUserToVaultProfile(snap.id, raw, branches),
+        uid: user.uid,
+        docId: snap.id,
+      };
 
       const needsSync =
-        !raw.uid ||
+        raw.uid !== user.uid ||
         !raw.id ||
         !raw.fullName ||
         !raw.employeeId ||
+        (!raw.email && Boolean(emailLower)) ||
         (Boolean(mapped.branchCode) && raw.branchCode !== mapped.branchCode) ||
         (Boolean(mapped.branchName) && !raw.branchName) ||
         raw.active !== mapped.active ||
@@ -90,7 +95,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (needsSync) {
         const patch: Record<string, any> = {
-          uid: mapped.uid,
+          uid: user.uid,
           id: user.uid,
           fullName: mapped.fullName,
           employeeId: mapped.employeeId,
@@ -98,6 +103,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           active: mapped.active,
           updatedAt: new Date().toISOString(),
         };
+        if (!raw.email && emailLower) {
+          patch.email = emailLower;
+        }
         if (mapped.branchCode) {
           patch.branchCode = mapped.branchCode;
         }
@@ -298,7 +306,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (snap) => {
             if (!snap.exists()) return;
             latestRaw = snap.data() as Record<string, any>;
-            const fresh = mapRawUserToVaultProfile(snap.id, latestRaw, latestBranches);
+            const fresh = {
+              ...mapRawUserToVaultProfile(snap.id, latestRaw, latestBranches),
+              uid: user.uid,
+              docId: snap.id,
+            };
             setUserProfile(fresh);
           },
           (err) => {
@@ -319,7 +331,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               } as VaultBranch;
             });
             if (latestRaw) {
-              setUserProfile(mapRawUserToVaultProfile(user.uid, latestRaw, latestBranches));
+              setUserProfile({
+                ...mapRawUserToVaultProfile(user.uid, latestRaw, latestBranches),
+                uid: user.uid,
+                docId: user.uid,
+              });
             }
           },
           () => {}

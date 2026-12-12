@@ -21,6 +21,7 @@ export interface ThemePreferences {
 
 export interface VaultUserProfile {
   uid: string;
+  docId?: string;
   employeeId: string;
   fullName: string;
   email: string;

@@ -47,14 +47,19 @@ import {
 import { sanitizeFirestoreData } from '../utils/firestoreUtils';
 import { showIslandError, showIslandSuccess, showIslandWarning } from '../utils/dynamicIslandBus';
 
-export function formatFirebaseActionError(error: unknown, fallback: string): string {
+export function formatFirebaseActionError(
+  error: unknown,
+  fallback: string,
+  contextLabel?: string
+): string {
   const raw = error instanceof Error ? error.message : String(error || '');
   const lower = raw.toLowerCase();
   if (lower.includes('operation-not-allowed')) {
     return 'Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication -> Sign-in method.';
   }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'Security Rule Rejection: Your role, branch assignment, or day-lock status does not permit this operation.';
+    const prefix = contextLabel ? `${contextLabel}: ` : '';
+    return `${prefix}Security Rule Rejection: Your role, branch assignment, or day-lock status does not permit this operation.`;
   }
   if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
     return 'Network unavailable. Please verify your internet connection and retry.';
@@ -128,7 +133,8 @@ export function mapRawUserToVaultProfile(
   }
 
   return {
-    uid: String(raw.uid || raw.id || docId),
+    uid: String(raw.uid || docId),
+    docId,
     employeeId: employeeId || docId.slice(0, 12),
     fullName,
     email,
@@ -227,7 +233,7 @@ export function subscribeToBranches(
       onData(list);
     },
     (err) => {
-      const msg = formatFirebaseActionError(err, 'Failed to sync branches.');
+      const msg = formatFirebaseActionError(err, 'Failed to sync branches.', 'Branch Directory');
       showIslandError(msg, 'Branch Sync Error');
       onError?.(msg);
     }
@@ -249,7 +255,7 @@ export function subscribeToVaultUsers(
       onData(list);
     },
     (err) => {
-      const msg = formatFirebaseActionError(err, 'Failed to load staff directory.');
+      const msg = formatFirebaseActionError(err, 'Failed to load staff directory.', 'Staff Directory');
       onError?.(msg);
     }
   );
@@ -284,7 +290,7 @@ export function subscribeToBranchMovements(
       onData(items);
     },
     (err) => {
-      const msg = formatFirebaseActionError(err, 'Real-time movement listener failed.');
+      const msg = formatFirebaseActionError(err, 'Real-time movement listener failed.', 'Vault Movements');
       showIslandError(msg, 'Vault Sync Error');
       onError?.(msg);
     }
@@ -312,7 +318,7 @@ export function subscribeToDailyBalance(
       onData(snap.data() as DailyBalanceRecord);
     },
     (err) => {
-      const msg = formatFirebaseActionError(err, 'Failed to sync daily balance record.');
+      const msg = formatFirebaseActionError(err, 'Failed to sync daily balance record.', 'Daily EOD Balance');
       showIslandError(msg, 'EOD Sync Error');
       onError?.(msg);
     }
@@ -365,7 +371,7 @@ export function subscribeToBranchAuditLogs(
       onData(logs);
     },
     (err) => {
-      const msg = formatFirebaseActionError(err, 'Failed to stream audit trail.');
+      const msg = formatFirebaseActionError(err, 'Failed to stream audit trail.', 'Audit Trail');
       onError?.(msg);
     }
   );
@@ -489,7 +495,7 @@ export async function saveBranchOpeningBalance(params: {
 
     showIslandSuccess('Opening vault stock saved successfully.', 'Opening Stock Updated');
   } catch (error) {
-    showIslandError(formatFirebaseActionError(error, 'Failed to save opening stock.'), 'Save Rejected');
+    showIslandError(formatFirebaseActionError(error, 'Failed to save opening stock.', 'Opening Stock'), 'Save Rejected');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -556,7 +562,7 @@ export async function createVaultMovement(params: {
     );
     return movement;
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Failed to submit vault movement.');
+    const msg = formatFirebaseActionError(error, 'Failed to submit vault movement.', 'Record Movement');
     showIslandError(msg, 'Submission Blocked');
     handleFirestoreError(error, OperationType.CREATE, `vault_movements/${id}`);
   }
@@ -598,7 +604,7 @@ export async function approveVaultMovement(params: {
 
     showIslandSuccess(`Approved movement ${movement.referenceNo}.`, 'Movement Approved');
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Failed to approve movement.');
+    const msg = formatFirebaseActionError(error, 'Failed to approve movement.', 'Approve Movement');
     showIslandError(msg, 'Approval Rejected');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -645,7 +651,7 @@ export async function rejectVaultMovement(params: {
 
     showIslandWarning(`Movement ${movement.referenceNo} rejected.`, 'Movement Rejected');
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Failed to reject movement.');
+    const msg = formatFirebaseActionError(error, 'Failed to reject movement.', 'Reject Movement');
     showIslandError(msg, 'Rejection Failed');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -724,7 +730,7 @@ export async function savePhysicalVaultCount(params: {
       params.submitForSignoff ? 'Submitted for EOD Sign-Off' : 'Count Saved'
     );
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not save physical vault count.');
+    const msg = formatFirebaseActionError(error, 'Could not save physical vault count.', 'Physical Count');
     showIslandError(msg, 'Save Rejected');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -786,7 +792,7 @@ export async function verifyAndCloseEod(params: {
       'EOD Verified & Locked'
     );
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not lock EOD register.');
+    const msg = formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register');
     showIslandError(msg, 'EOD Lock Rejected');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -830,7 +836,7 @@ export async function saveVaultBranch(params: {
 
     showIslandSuccess(`Branch ${cleanCode} saved.`, 'Branch Directory Updated');
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not save branch.');
+    const msg = formatFirebaseActionError(error, 'Could not save branch.', 'Save Branch');
     showIslandError(msg, 'Branch Save Failed');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -891,7 +897,7 @@ export async function adminCreateVaultUser(params: {
     showIslandSuccess(`Created ${profile.role} account for ${profile.fullName}.`, 'Staff Provisioned');
     return profile;
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not create user account.');
+    const msg = formatFirebaseActionError(error, 'Could not create user account.', 'Create Staff Account');
     showIslandError(msg, 'Provisioning Failed');
     throw new Error(msg);
   } finally {
@@ -903,9 +909,10 @@ export async function adminUpdateVaultUser(params: {
   actor: VaultUserProfile;
   target: VaultUserProfile;
 }): Promise<void> {
-  const path = `users/${params.target.uid}`;
+  const targetDocId = params.target.docId || params.target.uid;
+  const path = `users/${targetDocId}`;
   try {
-    await updateDoc(doc(db, 'users', params.target.uid), {
+    await updateDoc(doc(db, 'users', targetDocId), {
       uid: params.target.uid,
       employeeId: params.target.employeeId.trim(),
       fullName: params.target.fullName.trim(),
@@ -924,13 +931,13 @@ export async function adminUpdateVaultUser(params: {
       action: 'USER_UPDATED',
       actor: params.actor,
       targetType: 'user',
-      targetId: params.target.uid,
+      targetId: targetDocId,
       summary: `Updated ${params.target.fullName} (${params.target.employeeId}): ${params.target.role} @ ${params.target.branchCode} (${params.target.active ? 'Active' : 'Suspended'})`,
     });
 
     showIslandSuccess(`Updated ${params.target.fullName}.`, 'Staff Profile Saved');
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not update staff profile.');
+    const msg = formatFirebaseActionError(error, 'Could not update staff profile.', 'Update Staff Profile');
     showIslandError(msg, 'Update Failed');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

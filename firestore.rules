@@ -113,20 +113,24 @@ service cloud.firestore {
       return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
     }
 
-    function isValidBranchPayload(data) {
+    function isValidBranchFields(data) {
       return data.keys().hasAll(['id', 'name', 'branchCode'])
-        && data.keys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 120
         && isValidBranchCode(data.branchCode)
-        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
-        && (!('telephone' in data) || (data.telephone is string && data.telephone.size() <= 40))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
-        && (!('mapLink' in data) || (data.mapLink is string && data.mapLink.size() <= 400))
-        && (!('active' in data) || (data.active is bool))
-        && (!('createdAt' in data) || isValidTimestampOrStr(data.createdAt))
-        && (!('updatedAt' in data) || isValidTimestampOrStr(data.updatedAt));
+        && (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 240))
+        && (!('telephone' in data) || data.telephone == null || (data.telephone is string && data.telephone.size() <= 40))
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400))
+        && (!('mapLink' in data) || data.mapLink == null || (data.mapLink is string && data.mapLink.size() <= 400))
+        && (!('active' in data) || data.active == null || (data.active is bool))
+        && (!('createdAt' in data) || isValidTimestampOrStrOrInt(data.createdAt))
+        && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
+    }
+
+    function isValidBranchPayload(data) {
+      return isValidBranchFields(data)
+        && data.keys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt']);
     }
 
     function isValidBooksMap(books) {
@@ -299,7 +303,8 @@ service cloud.firestore {
         && isVaultAdmin();
       allow update: if isSignedIn()
         && isValidId(branchId)
-        && isValidBranchPayload(incoming())
+        && isValidBranchFields(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt'])
         && isVaultAdmin();
       allow delete: if isVaultAdmin();
     }
@@ -328,9 +333,24 @@ service cloud.firestore {
           isVaultAdmin() ||
           (
             request.auth.uid == userId
-            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'id', 'fullName', 'name', 'employeeId', 'employeeNumber', 'branchCode', 'branchName', 'branch', 'active', 'role', 'themePreference', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'id', 'email', 'fullName', 'name', 'employeeId', 'employeeNumber', 'branchCode', 'branchName', 'branch', 'active', 'role', 'themePreference', 'updatedAt'])
+            && incoming().get('uid', request.auth.uid) == request.auth.uid
             && existing().get('active', true) != false
             && incoming().get('active', true) == true
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['email']) ||
+              (
+                (!('email' in existing()) || existing().email == null || existing().email == '')
+                && ('email' in request.auth.token)
+                && request.auth.token.email != null
+                && incoming().email == request.auth.token.email.lower()
+              )
+            )
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['branchCode']) ||
+              !('branchCode' in existing()) || existing().branchCode == null || existing().branchCode == '' ||
+              incoming().branchCode == existing().get('branchCode', '')
+            )
             && (
               incoming().role == existing().role ||
               (existing().role in ['super_admin', 'SUPER_ADMIN', 'Super Admin', 'superadmin', 'SuperAdmin', 'admin', 'Admin'] && incoming().role == 'ADMIN') ||
