@@ -173,6 +173,38 @@ service cloud.firestore {
         && books.SUNDRIES is map && books.SUNDRIES.size() <= 16;
     }
 
+    function isZeroDenomMap(m) {
+      return m.get('5000', 0) == 0
+        && m.get('2000', 0) == 0
+        && m.get('1000', 0) == 0
+        && m.get('500', 0) == 0
+        && m.get('100', 0) == 0
+        && m.get('50', 0) == 0
+        && m.get('20', 0) == 0
+        && m.get('10', 0) == 0
+        && m.get('5', 0) == 0
+        && m.get('2', 0) == 0
+        && m.get('1', 0) == 0;
+    }
+
+    function isSameDenomMap(a, b) {
+      return a.get('5000', 0) == b.get('5000', 0)
+        && a.get('2000', 0) == b.get('2000', 0)
+        && a.get('1000', 0) == b.get('1000', 0)
+        && a.get('500', 0) == b.get('500', 0)
+        && a.get('100', 0) == b.get('100', 0)
+        && a.get('50', 0) == b.get('50', 0)
+        && a.get('20', 0) == b.get('20', 0)
+        && a.get('10', 0) == b.get('10', 0)
+        && a.get('5', 0) == b.get('5', 0)
+        && a.get('2', 0) == b.get('2', 0)
+        && a.get('1', 0) == b.get('1', 0);
+    }
+
+    function isBookOpeningUpdateAllowed(prevBook, nextBook) {
+      return isSameDenomMap(prevBook, nextBook) || isZeroDenomMap(prevBook);
+    }
+
     function isValidVaultOpening(data) {
       return data.keys().hasAll(['branchCode', 'branchName', 'effectiveDate', 'books', 'totalLkr', 'updatedByUid', 'updatedByName', 'updatedAt'])
         && data.keys().hasOnly(['branchCode', 'branchName', 'effectiveDate', 'books', 'totalLkr', 'updatedByUid', 'updatedByName', 'updatedAt'])
@@ -447,7 +479,19 @@ service cloud.firestore {
         && incoming().updatedByUid == request.auth.uid
         && (
           isVaultAdmin() ||
-          (isUserForBranch(branchCode) && existing().totalLkr == 0 && !isDayClosed(branchCode, incoming().effectiveDate))
+          (
+            isUserForBranch(branchCode)
+            && !isDayClosed(branchCode, incoming().effectiveDate)
+            && (
+              existing().totalLkr == 0 ||
+              (
+                isBookOpeningUpdateAllowed(existing().books.RUNNING_CASH, incoming().books.RUNNING_CASH) &&
+                isBookOpeningUpdateAllowed(existing().books.NEW_NOTES, incoming().books.NEW_NOTES) &&
+                isBookOpeningUpdateAllowed(existing().books.COINS, incoming().books.COINS) &&
+                isBookOpeningUpdateAllowed(existing().books.SUNDRIES, incoming().books.SUNDRIES)
+              )
+            )
+          )
         );
       allow delete: if false;
     }

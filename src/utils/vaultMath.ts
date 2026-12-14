@@ -51,9 +51,9 @@ export function getRoleCapabilitySummary(role: VaultRole): string {
   }
 }
 
-export const LKR_NOTE_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20] as const;
+export const LKR_NOTE_DENOMINATIONS = [5000, 2000, 1000, 500, 100, 50, 20] as const;
 export const LKR_COIN_DENOMINATIONS = [20, 10, 5, 2, 1] as const;
-export const LKR_SUNDRY_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10, 5, 2, 1] as const;
+export const LKR_SUNDRY_DENOMINATIONS = [5000, 2000, 1000, 500, 100, 50, 20, 10, 5, 2, 1] as const;
 
 export const VAULT_BOOKS: Array<{
   type: VaultBookType;
