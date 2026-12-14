@@ -718,7 +718,7 @@ service cloud.firestore {
       );
       allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
 
-      // User (or Super Admin) saves physical vault count (OPEN or COUNT_SUBMITTED)
+      // Manager (or Super Admin) locks EOD register directly, or User saves draft/count
       allow create: if isSignedIn()
         && isValidId(balanceId)
         && isValidDailyBalanceCreatePayload(incoming())
@@ -726,20 +726,34 @@ service cloud.firestore {
         && balanceId == dailyBalanceDocId(incoming().branchCode, incoming().date)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && incoming().countedAt == request.time
-        && isUserForBranch(incoming().branchCode)
-        && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
         && (
-          incoming().status != 'COUNT_SUBMITTED' ||
-          incoming().varianceTotalLkr == 0 ||
-          (incoming().varianceRemarks is string && incoming().varianceRemarks.size() >= 3)
-        )
-        && incoming().countedByUid == request.auth.uid
-        && incoming().get('supervisorUid', null) == null
-        && incoming().get('checkerUid', null) == null
-        && incoming().get('closedAt', null) == null;
+          (
+            isManagerForBranch(incoming().branchCode)
+            && incoming().status == 'CLOSED'
+            && incoming().varianceTotalLkr == 0
+            && incoming().physicalCountTotalLkr == incoming().expectedClosingTotalLkr
+            && incoming().checkerUid == request.auth.uid
+            && incoming().checkerName is string && incoming().checkerName.size() > 0
+            && incoming().checkerEmployeeId is string && incoming().checkerEmployeeId.size() > 0
+            && incoming().verificationHash is string && incoming().verificationHash.size() >= 8
+            && incoming().closedAt == request.time
+          ) || (
+            isUserForBranch(incoming().branchCode)
+            && incoming().countedAt == request.time
+            && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
+            && (
+              incoming().status != 'COUNT_SUBMITTED' ||
+              incoming().varianceTotalLkr == 0 ||
+              (incoming().varianceRemarks is string && incoming().varianceRemarks.size() >= 3)
+            )
+            && incoming().countedByUid == request.auth.uid
+            && incoming().get('supervisorUid', null) == null
+            && incoming().get('checkerUid', null) == null
+            && incoming().get('closedAt', null) == null
+          )
+        );
 
-      // User edits count while OPEN/COUNT_SUBMITTED (or Super Admin before CLOSED); Supervisor recommends; Manager locks CLOSED
+      // Manager (or Super Admin) locks EOD directly before CLOSED; legacy multi-step EOD states also supported
       allow update: if isSignedIn()
         && isValidId(balanceId)
         && isValidDailyBalanceFields(incoming())
@@ -760,6 +774,25 @@ service cloud.firestore {
         )
         && incoming().updatedAt == request.time
         && (
+          (
+            isManagerForBranch(incoming().branchCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'branchCode', 'date', 'branchName', 'status',
+              'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+              'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
+              'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
+              'varianceRemarks', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+              'closedAt', 'verificationHash', 'createdAt', 'updatedAt'
+            ])
+            && incoming().status == 'CLOSED'
+            && incoming().varianceTotalLkr == 0
+            && incoming().physicalCountTotalLkr == incoming().expectedClosingTotalLkr
+            && incoming().checkerUid == request.auth.uid
+            && incoming().checkerName is string && incoming().checkerName.size() > 0
+            && incoming().checkerEmployeeId is string && incoming().checkerEmployeeId.size() > 0
+            && incoming().verificationHash is string && incoming().verificationHash.size() >= 8
+            && incoming().closedAt == request.time
+          ) ||
           (
             isUserForBranch(incoming().branchCode)
             && (isSuperAdmin() || existing().get('status', 'OPEN') in ['OPEN', 'COUNT_SUBMITTED'])

@@ -42,7 +42,7 @@ interface CashPositionOverviewProps {
   reconciliations: BookReconciliationSummary[];
   movements: VaultMovement[];
   dailyBalance: DailyBalanceRecord | null;
-  onNavigate: (tab: 'movements' | 'approvals' | 'eod' | 'print') => void;
+  onNavigate: (tab: 'movements' | 'approvals' | 'print') => void;
   onOpeningSaved: () => void;
 }
 
@@ -72,13 +72,11 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const grandIssued = reconciliations.reduce((s, r) => s + r.issuedTotalLkr, 0);
   const grandLodged = reconciliations.reduce((s, r) => s + r.lodgedTotalLkr, 0);
   const grandExpected = reconciliations.reduce((s, r) => s + r.expectedTotalLkr, 0);
-  const grandPhysical = reconciliations.reduce((s, r) => s + r.physicalTotalLkr, 0);
-  const grandVariance = grandPhysical - grandExpected;
 
   const pendingCount = movements.filter((m) => m.status === 'PENDING').length;
   const recommendedCount = movements.filter((m) => m.status === 'RECOMMENDED').length;
+  const unapprovedCount = pendingCount + recommendedCount;
   const isClosed = dailyBalance?.status === 'CLOSED';
-  const hasSavedCount = Boolean(dailyBalance?.countedByUid);
 
   const filteredMovements = movements.filter((m) =>
     statusFilter === 'ALL' ? true : m.status === statusFilter
@@ -149,20 +147,16 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               className={`font-semibold ${
                 isClosed
                   ? 'text-slate-900 dark:text-white'
-                  : dailyBalance?.status === 'RECOMMENDED'
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : dailyBalance?.status === 'COUNT_SUBMITTED'
+                  : unapprovedCount > 0
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-emerald-600 dark:text-emerald-400'
               }`}
             >
               {isClosed
                 ? 'Day Closed & Locked'
-                : dailyBalance?.status === 'RECOMMENDED'
-                ? 'EOD Count Recommended · Awaiting Manager Lock'
-                : dailyBalance?.status === 'COUNT_SUBMITTED'
-                ? 'Physical Count Awaiting Supervisor Recommendation'
-                : 'Vault Day Open'}
+                : unapprovedCount > 0
+                ? `Vault Day Open · ${unapprovedCount} Awaiting Approval`
+                : 'Vault Day Open · Balanced'}
             </span>
           </div>
           <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
@@ -229,7 +223,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
       </div>
 
       {/* Grand KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Opening Vault</div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
@@ -249,29 +243,12 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Expected Closing</div>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Closing Cash / Physical Balance
+          </div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
             {formatLkr(grandExpected)}
           </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {hasSavedCount ? 'Physical Count / Var' : 'Physical Count'}
-          </div>
-          <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {hasSavedCount ? formatLkr(grandPhysical) : 'Pending Count'}
-          </div>
-          {hasSavedCount && (
-            <div
-              className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${
-                grandVariance === 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              Var: {grandVariance > 0 ? `+${formatLkr(grandVariance)}` : formatLkr(grandVariance)}
-            </div>
-          )}
         </div>
       </div>
 
@@ -302,7 +279,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                     </button>
                   )}
                   <div className="text-right">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Expected Closing</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Closing Balance</div>
                     <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
                       {formatLkr(book.expectedTotalLkr)}
                     </div>
@@ -316,10 +293,9 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/40 dark:bg-slate-950/20">
                       <th className="py-2.5 px-3">Denom</th>
                       <th className="py-2.5 px-2 text-right">Opening</th>
-                      <th className="py-2.5 px-2 text-right">Lodged</th>
-                      <th className="py-2.5 px-2 text-right">Issued</th>
-                      <th className="py-2.5 px-2 text-right">Expected</th>
-                      <th className="py-2.5 px-3 text-right">Physical / Var</th>
+                      <th className="py-2.5 px-2 text-right">Lodged (+)</th>
+                      <th className="py-2.5 px-2 text-right">Issued (-)</th>
+                      <th className="py-2.5 px-3 text-right">Closing Balance</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -340,32 +316,11 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                           <div className="text-amber-700 dark:text-amber-400">{formatPieces(row.issuedCount)}</div>
                           <div className="text-[10px] text-slate-500">{formatLkr(row.issuedLkr, false)}</div>
                         </td>
-                        <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                           <div className="font-semibold text-slate-900 dark:text-white">
                             {formatPieces(row.expectedCount)}
                           </div>
                           <div className="text-[10px] text-slate-500">{formatLkr(row.expectedLkr, false)}</div>
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          {hasSavedCount ? (
-                            <>
-                              <div className="font-semibold text-slate-900 dark:text-white">
-                                {formatPieces(row.physicalCount)}
-                              </div>
-                              <div
-                                className={`text-[10px] font-semibold ${
-                                  row.varianceCount === 0
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }`}
-                              >
-                                {row.varianceCount > 0 ? `+${row.varianceCount}` : row.varianceCount} (
-                                {formatLkr(row.varianceLkr, false)})
-                              </div>
-                            </>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
                         </td>
                       </tr>
                     ))}
@@ -382,23 +337,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                       <td className="py-2.5 px-2 text-right text-amber-700 dark:text-amber-400 whitespace-nowrap">
                         {formatLkr(book.issuedTotalLkr, false)}
                       </td>
-                      <td className="py-2.5 px-2 text-right text-slate-900 dark:text-white whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right text-slate-900 dark:text-white whitespace-nowrap">
                         {formatLkr(book.expectedTotalLkr, false)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {hasSavedCount ? (
-                          <span
-                            className={
-                              book.varianceTotalLkr === 0
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-rose-600 dark:text-rose-400'
-                            }
-                          >
-                            {formatLkr(book.physicalTotalLkr, false)}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
                       </td>
                     </tr>
                   </tfoot>

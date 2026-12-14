@@ -795,239 +795,120 @@ export async function rejectVaultMovement(params: {
   }
 }
 
-export async function savePhysicalVaultCount(params: {
-  actor: VaultUserProfile;
+export async function finalizeAndLockEodRegister(params: {
+  checker: VaultUserProfile;
   date: string;
   openingBooks: FourBookCounts;
   approvedIssuedBooks: FourBookCounts;
   approvedLodgedBooks: FourBookCounts;
   expectedClosingBooks: FourBookCounts;
-  physicalCountBooks: FourBookCounts;
-  varianceRemarks: string;
-  submitForSignoff: boolean;
-  existingRecord: DailyBalanceRecord | null;
+  pendingCount: number;
+  remarks?: string;
 }): Promise<void> {
-  const cleanBranchCode = normalizeBranchCode(params.actor.branchCode).slice(0, 24);
+  const { checker, date, pendingCount } = params;
+  const cleanBranchCode = normalizeBranchCode(checker.branchCode).slice(0, 24);
   if (!cleanBranchCode) {
-    throw new Error('Select a valid branch before saving a physical vault count.');
+    throw new Error('Select a valid branch before locking the EOD register.');
   }
-  const balanceId = `${cleanBranchCode}_${params.date}`;
+  if (pendingCount > 0) {
+    throw new Error(
+      `Cannot lock EOD register while ${pendingCount} movement(s) are still awaiting approval.`
+    );
+  }
+
+  const normalizedOpening = normalizeFourBookCounts(params.openingBooks);
+  const normalizedIssued = normalizeFourBookCounts(params.approvedIssuedBooks);
+  const normalizedLodged = normalizeFourBookCounts(params.approvedLodgedBooks);
+  const normalizedClosing = normalizeFourBookCounts(params.expectedClosingBooks);
+
+  const openingTotalLkr = calculateFourBooksTotalLkr(normalizedOpening);
+  const expectedClosingTotalLkr = calculateFourBooksTotalLkr(normalizedClosing);
+  const balanceId = `${cleanBranchCode}_${date}`;
   const path = `daily_balances/${balanceId}`;
-  const openingTotalLkr = calculateFourBooksTotalLkr(params.openingBooks);
-  const expectedClosingTotalLkr = calculateFourBooksTotalLkr(params.expectedClosingBooks);
-  const physicalCountTotalLkr = calculateFourBooksTotalLkr(params.physicalCountBooks);
-  const varianceTotalLkr = physicalCountTotalLkr - expectedClosingTotalLkr;
-
-  const status = params.submitForSignoff ? 'COUNT_SUBMITTED' : 'OPEN';
-
   const docRef = doc(db, 'daily_balances', balanceId);
-  const cleanRemarks = params.varianceRemarks.trim().slice(0, 500) || null;
-  if (params.submitForSignoff && varianceTotalLkr !== 0 && (!cleanRemarks || cleanRemarks.length < 3)) {
-    throw new Error('A non-zero variance requires a Variance Explanation (at least 3 characters) before submitting.');
-  }
+
+  const verificationHash = await generateVerificationHash({
+    branchCode: cleanBranchCode,
+    date,
+    expectedClosingTotalLkr,
+    physicalCountTotalLkr: expectedClosingTotalLkr,
+    varianceTotalLkr: 0,
+    countedByUid: checker.uid,
+    checkerUid: checker.uid,
+  });
 
   try {
     const existingSnap = await getDoc(docRef);
     const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
     if (existingData?.status === 'CLOSED') {
-      throw new Error(`EOD Register for ${params.date} is already CLOSED and locked.`);
+      throw new Error(`EOD Register for ${date} is already CLOSED and locked.`);
     }
 
+    const cleanRemarks = params.remarks?.trim().slice(0, 500) || null;
     const mutableFields: Record<string, any> = {
-      branchName: (params.actor.branchName?.trim() || cleanBranchCode || 'Branch').slice(0, 120),
-      status,
-      openingBooks: normalizeFourBookCounts(params.openingBooks),
-      approvedIssuedBooks: normalizeFourBookCounts(params.approvedIssuedBooks),
-      approvedLodgedBooks: normalizeFourBookCounts(params.approvedLodgedBooks),
-      expectedClosingBooks: normalizeFourBookCounts(params.expectedClosingBooks),
-      physicalCountBooks: normalizeFourBookCounts(params.physicalCountBooks),
+      branchName: (checker.branchName?.trim() || cleanBranchCode || 'Branch').slice(0, 120),
+      status: 'CLOSED',
+      openingBooks: normalizedOpening,
+      approvedIssuedBooks: normalizedIssued,
+      approvedLodgedBooks: normalizedLodged,
+      expectedClosingBooks: normalizedClosing,
+      physicalCountBooks: normalizedClosing,
       openingTotalLkr,
       expectedClosingTotalLkr,
-      physicalCountTotalLkr,
-      varianceTotalLkr,
+      physicalCountTotalLkr: expectedClosingTotalLkr,
+      varianceTotalLkr: 0,
       varianceRemarks: cleanRemarks,
-      countedByUid: params.actor.uid.slice(0, 128),
-      countedByName: (params.actor.fullName?.trim() || 'Staff Member').slice(0, 120),
-      countedByEmployeeId: (params.actor.employeeId?.trim() || 'STAFF').slice(0, 40),
-      countedAt: serverTimestamp(),
-      supervisorUid: null,
-      supervisorName: null,
-      supervisorEmployeeId: null,
-      recommendedAt: null,
-      checkerUid: null,
-      checkerName: null,
-      checkerEmployeeId: null,
-      closedAt: null,
-      verificationHash: null,
-      updatedAt: serverTimestamp(),
-    };
-
-    if (existingData) {
-      if (!existingData.id) mutableFields.id = balanceId;
-      if (!existingData.branchCode) mutableFields.branchCode = cleanBranchCode;
-      if (!existingData.date) mutableFields.date = params.date;
-      if (!existingData.createdAt) mutableFields.createdAt = serverTimestamp();
-      await updateDoc(docRef, mutableFields);
-    } else {
-      await setDoc(docRef, {
-        id: balanceId,
-        branchCode: cleanBranchCode,
-        date: params.date,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    await appendVaultAuditLog({
-      branchCode: params.actor.branchCode,
-      date: params.date,
-      action: params.submitForSignoff ? 'PHYSICAL_COUNT_SUBMITTED' : 'PHYSICAL_COUNT_SAVED',
-      actor: params.actor,
-      targetType: 'daily_balance',
-      targetId: balanceId,
-      summary: params.submitForSignoff
-        ? `Submitted physical vault count for Supervisor recommendation (Variance: LKR ${varianceTotalLkr.toLocaleString()})`
-        : `Saved draft physical vault count`,
-      amountLkr: physicalCountTotalLkr,
-    });
-
-    showIslandSuccess(
-      params.submitForSignoff
-        ? 'Physical count submitted to Supervisor for recommendation.'
-        : 'Physical count saved.',
-      params.submitForSignoff ? 'Submitted to Supervisor' : 'Count Saved'
-    );
-  } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not save physical vault count.', 'Physical Count');
-    showIslandError(msg, 'Save Rejected');
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function recommendEodCount(params: {
-  supervisor: VaultUserProfile;
-  balance: DailyBalanceRecord;
-  pendingCount: number;
-}): Promise<void> {
-  const { supervisor, balance, pendingCount } = params;
-  const superAdminOverride = isActorSuperAdmin(supervisor);
-
-  if (balance.status !== 'COUNT_SUBMITTED') {
-    throw new Error('Physical count must be submitted before Supervisor recommendation.');
-  }
-  if (pendingCount > 0) {
-    throw new Error(
-      `Cannot recommend EOD register while ${pendingCount} movement(s) are still unapproved.`
-    );
-  }
-  if (!superAdminOverride && balance.countedByUid && balance.countedByUid === supervisor.uid) {
-    throw new Error('Dual Control Violation: Recommending Supervisor must differ from the submitting User.');
-  }
-  if (balance.varianceTotalLkr !== 0 && !balance.varianceRemarks?.trim()) {
-    throw new Error('Non-zero variance requires a recorded variance explanation before recommending.');
-  }
-
-  const path = `daily_balances/${balance.id}`;
-  try {
-    await updateDoc(doc(db, 'daily_balances', balance.id), {
-      status: 'RECOMMENDED',
-      supervisorUid: supervisor.uid.slice(0, 128),
-      supervisorName: (supervisor.fullName || 'Supervisor').trim().slice(0, 120),
-      supervisorEmployeeId: (supervisor.employeeId || 'SUP').trim().slice(0, 40),
-      recommendedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await appendVaultAuditLog({
-      branchCode: balance.branchCode,
-      date: balance.date,
-      action: 'EOD_RECOMMENDED',
-      actor: supervisor,
-      targetType: 'daily_balance',
-      targetId: balance.id,
-      summary: `Recommended EOD Vault Count (${balance.date}) for Manager verification & lock`,
-      amountLkr: balance.physicalCountTotalLkr,
-    });
-
-    showIslandSuccess(
-      `Recommended EOD register for ${balance.date} to Manager.`,
-      'EOD Count Recommended'
-    );
-  } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not recommend EOD register.', 'Recommend EOD');
-    showIslandError(msg, 'EOD Recommendation Rejected');
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function verifyAndCloseEod(params: {
-  checker: VaultUserProfile;
-  balance: DailyBalanceRecord;
-  pendingCount: number;
-}): Promise<void> {
-  const { checker, balance, pendingCount } = params;
-  const superAdminOverride = isActorSuperAdmin(checker);
-
-  if (balance.status !== 'RECOMMENDED') {
-    throw new Error('EOD count must be RECOMMENDED by a Supervisor before Manager approval & lock.');
-  }
-  if (pendingCount > 0) {
-    throw new Error(
-      `Cannot close EOD register while ${pendingCount} movement(s) remain unapproved.`
-    );
-  }
-  if (
-    !superAdminOverride &&
-    ((balance.countedByUid && balance.countedByUid === checker.uid) ||
-      (balance.supervisorUid && balance.supervisorUid === checker.uid))
-  ) {
-    throw new Error('Dual Control Violation: Approving Manager must differ from submitting User and recommending Supervisor.');
-  }
-  if (balance.varianceTotalLkr !== 0 && !balance.varianceRemarks?.trim()) {
-    throw new Error('Non-zero variance requires a recorded variance explanation before closing.');
-  }
-
-  const verificationHash = await generateVerificationHash({
-    branchCode: balance.branchCode,
-    date: balance.date,
-    expectedClosingTotalLkr: balance.expectedClosingTotalLkr,
-    physicalCountTotalLkr: balance.physicalCountTotalLkr,
-    varianceTotalLkr: balance.varianceTotalLkr,
-    countedByUid: balance.countedByUid || 'SYSTEM',
-    checkerUid: checker.uid,
-  });
-
-  const path = `daily_balances/${balance.id}`;
-  try {
-    await updateDoc(doc(db, 'daily_balances', balance.id), {
-      status: 'CLOSED',
       checkerUid: checker.uid.slice(0, 128),
       checkerName: (checker.fullName || 'Manager').trim().slice(0, 120),
       checkerEmployeeId: (checker.employeeId || 'MGR').trim().slice(0, 40),
       closedAt: serverTimestamp(),
       verificationHash: verificationHash.slice(0, 128),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    if (existingData) {
+      if (!existingData.id) mutableFields.id = balanceId;
+      if (!existingData.branchCode) mutableFields.branchCode = cleanBranchCode;
+      if (!existingData.date) mutableFields.date = date;
+      if (!existingData.createdAt) mutableFields.createdAt = serverTimestamp();
+      await updateDoc(docRef, mutableFields);
+    } else {
+      await setDoc(docRef, {
+        id: balanceId,
+        branchCode: cleanBranchCode,
+        date,
+        ...mutableFields,
+        countedByUid: null,
+        countedByName: null,
+        countedByEmployeeId: null,
+        countedAt: null,
+        supervisorUid: null,
+        supervisorName: null,
+        supervisorEmployeeId: null,
+        recommendedAt: null,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     await appendVaultAuditLog({
-      branchCode: balance.branchCode,
-      date: balance.date,
+      branchCode: cleanBranchCode,
+      date,
       action: 'EOD_APPROVED_LOCKED',
       actor: checker,
       targetType: 'daily_balance',
-      targetId: balance.id,
-      summary: `Approved & Locked Official EOD Vault Register (${verificationHash})`,
-      amountLkr: balance.physicalCountTotalLkr,
+      targetId: balanceId,
+      summary: `Finalized & Locked Official EOD Vault Register (${verificationHash})`,
+      amountLkr: expectedClosingTotalLkr,
     });
 
     showIslandSuccess(
-      `EOD Register locked for ${balance.date}. Hash: ${verificationHash}`,
-      'EOD Approved & Locked'
+      `EOD Register locked for ${date}. Hash: ${verificationHash}`,
+      'EOD Register Locked'
     );
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register');
     showIslandError(msg, 'EOD Lock Rejected');
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -1388,7 +1269,6 @@ export async function syncUsersFromProjectDatabase(params: {
       continue;
     }
 
-    const rawRoleStr = String(raw.role || '').trim();
     const isSourceSuperAdmin =
       mapped.role === 'SUPER_ADMIN' || targetEmail === SYSTEM_OWNER_EMAIL;
 
@@ -1397,14 +1277,8 @@ export async function syncUsersFromProjectDatabase(params: {
       continue;
     }
 
-    // Preserve explicit Vault roles if recognized; otherwise apply chosen defaultRole
-    const recognizedVaultRoles = new Set(['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN']);
-    const assignedRole: VaultRole =
-      targetEmail === SYSTEM_OWNER_EMAIL
-        ? 'SUPER_ADMIN'
-        : recognizedVaultRoles.has(rawRoleStr.toUpperCase())
-        ? mapped.role
-        : params.defaultRole;
+    const isSystemOwner = targetEmail === SYSTEM_OWNER_EMAIL;
+    const assignedRole: VaultRole = isSystemOwner ? 'SUPER_ADMIN' : params.defaultRole;
 
     const resolvedBranchCode = mapped.branchCode || normalizeBranchCode(params.defaultBranchCode);
     const resolvedBranchName =
@@ -1413,6 +1287,7 @@ export async function syncUsersFromProjectDatabase(params: {
       params.defaultBranchName ||
       resolvedBranchCode;
 
+    // All newly synced accounts start Suspended (active: false) so Admins manually review & grant access
     const payload = sanitizeFirestoreData({
       uid: targetUid,
       id: targetUid,
@@ -1425,7 +1300,7 @@ export async function syncUsersFromProjectDatabase(params: {
       branchCode: resolvedBranchCode || '',
       branchName: resolvedBranchName || '',
       branch: resolvedBranchName || '',
-      active: mapped.active,
+      active: isSystemOwner,
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso,
       updatedAt: nowIso,
     });
@@ -1444,12 +1319,12 @@ export async function syncUsersFromProjectDatabase(params: {
       actor: params.actor,
       targetType: 'database',
       targetId: sourceDbId,
-      summary: `Synced ${importedUsers} user(s) and ${importedBranches} branch(es) from "${sourceDbId}" database into ${firebaseConfig.firestoreDatabaseId}`,
+      summary: `Synced ${importedUsers} suspended user(s) and ${importedBranches} branch(es) from "${sourceDbId}" database into ${firebaseConfig.firestoreDatabaseId}`,
     });
   }
 
   showIslandSuccess(
-    `Synced ${importedUsers} user(s)${importedBranches > 0 ? ` and ${importedBranches} branch(es)` : ''} from "${sourceDbId}".`,
+    `Synced ${importedUsers} user(s) as Suspended${importedBranches > 0 ? ` and ${importedBranches} branch(es)` : ''} from "${sourceDbId}". Grant access manually in Branch & Users.`,
     'Database Sync Complete'
   );
 

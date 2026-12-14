@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
-  Calculator,
   Check,
   CheckSquare,
   Eye,
@@ -49,7 +48,6 @@ import {
 import { CashPositionOverview } from './CashPositionOverview';
 import { RecordMovementView } from './RecordMovementView';
 import { ApprovalQueueView } from './ApprovalQueueView';
-import { PhysicalCountEodView } from './PhysicalCountEodView';
 import { PrintEodRegisterView } from './PrintEodRegisterView';
 import { AuditTrailView } from './AuditTrailView';
 import { AdminDirectoryView } from './AdminDirectoryView';
@@ -58,7 +56,6 @@ type VaultTab =
   | 'overview'
   | 'movements'
   | 'approvals'
-  | 'eod'
   | 'print'
   | 'audit'
   | 'admin';
@@ -67,7 +64,6 @@ const TAB_LABELS: Record<VaultTab, string> = {
   overview: 'Cash Position',
   movements: 'Record Movement',
   approvals: 'Approval Queue',
-  eod: 'Physical Count & EOD',
   print: 'Print EOD Register',
   audit: 'Audit Trail',
   admin: 'Branch & User Admin',
@@ -75,10 +71,10 @@ const TAB_LABELS: Record<VaultTab, string> = {
 
 const ROLE_CAPABILITIES: Record<VaultRole, string> = {
   SUPER_ADMIN: 'System owner with full access across all controls',
-  USER: 'Submit cash movements & daily physical counts',
-  SUPERVISOR: 'Recommend pending movements & EOD counts',
+  USER: 'Submit cash movements & baseline opening stock',
+  SUPERVISOR: 'Recommend pending cash movements',
   MANAGER: 'Approve movements & lock the EOD register',
-  ADMIN: 'Manage branch directory & staff role assignments',
+  ADMIN: 'Manage branch directory & staff access',
 };
 
 export const VaultShell: React.FC = () => {
@@ -255,10 +251,10 @@ export const VaultShell: React.FC = () => {
 
   const physicalCountBooks = useMemo(
     () =>
-      dailyBalance?.physicalCountBooks
+      dailyBalance?.status === 'CLOSED' && dailyBalance.physicalCountBooks
         ? normalizeFourBookCounts(dailyBalance.physicalCountBooks)
-        : createEmptyFourBookCounts(),
-    [dailyBalance]
+        : expectedClosingBooks,
+    [dailyBalance, expectedClosingBooks]
   );
 
   const reconciliations = useMemo(
@@ -309,7 +305,6 @@ export const VaultShell: React.FC = () => {
       icon: CheckSquare,
       badge: queueBadgeCount > 0 ? queueBadgeCount : undefined,
     },
-    { id: 'eod', label: 'Physical Count & EOD', icon: Calculator },
     { id: 'print', label: 'Print EOD Register', icon: Printer },
     { id: 'audit', label: 'Audit Trail', icon: History },
     { id: 'admin', label: 'Branch & Users', icon: Shield, hidden: !isAdmin },
@@ -724,28 +719,21 @@ export const VaultShell: React.FC = () => {
                 />
               )}
 
-              {activeTab === 'eod' && (
-                <PhysicalCountEodView
-                  user={effectiveActor}
-                  selectedDate={selectedDate}
-                  openingBooks={effectiveOpeningBooks}
-                  approvedIssuedBooks={approvedIssuedBooks}
-                  approvedLodgedBooks={approvedLodgedBooks}
-                  expectedClosingBooks={expectedClosingBooks}
-                  dailyBalance={dailyBalance}
-                  pendingCount={unapprovedMovementCount}
-                  onOpenPrintView={() => setActiveTab('print')}
-                />
-              )}
-
               {activeTab === 'print' && (
                 <PrintEodRegisterView
                   user={effectiveActor}
                   branchCode={activeBranchCode}
                   branchName={activeBranchName}
                   selectedDate={selectedDate}
+                  openingSourceLabel={openingSourceLabel}
+                  openingBooks={effectiveOpeningBooks}
+                  approvedIssuedBooks={approvedIssuedBooks}
+                  approvedLodgedBooks={approvedLodgedBooks}
+                  expectedClosingBooks={expectedClosingBooks}
                   reconciliations={reconciliations}
+                  movements={movements}
                   dailyBalance={dailyBalance}
+                  pendingCount={unapprovedMovementCount}
                   onBack={() => setActiveTab('overview')}
                 />
               )}

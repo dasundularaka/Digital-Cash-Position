@@ -1,56 +1,122 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Printer } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Lock,
+  Printer,
+} from 'lucide-react';
 import {
   BookReconciliationSummary,
   DailyBalanceRecord,
+  FourBookCounts,
+  VaultMovement,
   VaultUserProfile,
 } from '../../types/vault';
 import {
   formatFirestoreTimestamp,
   formatLkr,
   formatPieces,
+  getBookMeta,
   getDayOfWeekName,
 } from '../../utils/vaultMath';
+import { finalizeAndLockEodRegister } from '../../services/vaultService';
 
 interface PrintEodRegisterViewProps {
   user: VaultUserProfile;
   branchCode: string;
   branchName: string;
   selectedDate: string;
+  openingSourceLabel: string;
+  openingBooks: FourBookCounts;
+  approvedIssuedBooks: FourBookCounts;
+  approvedLodgedBooks: FourBookCounts;
+  expectedClosingBooks: FourBookCounts;
   reconciliations: BookReconciliationSummary[];
+  movements: VaultMovement[];
   dailyBalance: DailyBalanceRecord | null;
+  pendingCount: number;
   onBack: () => void;
 }
 
 export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
+  user,
   branchCode,
   branchName,
   selectedDate,
+  openingSourceLabel,
+  openingBooks,
+  approvedIssuedBooks,
+  approvedLodgedBooks,
+  expectedClosingBooks,
   reconciliations,
+  movements,
   dailyBalance,
+  pendingCount,
   onBack,
 }) => {
   const [orientation, setOrientation] = useState<'landscape' | 'portrait'>('landscape');
-  const printTimestamp = new Date().toLocaleString('en-GB', {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  });
+  const [showZeroDenoms, setShowZeroDenoms] = useState(true);
+  const [includeMovements, setIncludeMovements] = useState(true);
+  const [showLockConfirm, setShowLockConfirm] = useState(false);
+  const [eodRemarks, setEodRemarks] = useState('');
+  const [locking, setLocking] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
+
+  const printTimestamp = useMemo(
+    () =>
+      new Date().toLocaleString('en-GB', {
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+      }),
+    []
+  );
   const dayOfWeek = getDayOfWeekName(selectedDate);
 
   const grandOpening = reconciliations.reduce((s, r) => s + r.openingTotalLkr, 0);
   const grandIssued = reconciliations.reduce((s, r) => s + r.issuedTotalLkr, 0);
   const grandLodged = reconciliations.reduce((s, r) => s + r.lodgedTotalLkr, 0);
-  const grandExpected = reconciliations.reduce((s, r) => s + r.expectedTotalLkr, 0);
-  const grandPhysical = reconciliations.reduce((s, r) => s + r.physicalTotalLkr, 0);
-  const grandVariance = grandPhysical - grandExpected;
+  const grandClosing = reconciliations.reduce((s, r) => s + r.expectedTotalLkr, 0);
+  const grandNetMovement = grandLodged - grandIssued;
+
+  const approvedMovements = useMemo(
+    () => movements.filter((m) => m.status === 'APPROVED'),
+    [movements]
+  );
 
   const isClosed = dailyBalance?.status === 'CLOSED';
-  const verificationId =
+  const canLockEod =
+    !isClosed && (user.role === 'MANAGER' || user.role === 'SUPER_ADMIN');
+  const registerRef =
     dailyBalance?.verificationHash ||
-    `UNVERIFIED-DRAFT-${branchCode}-${selectedDate.replace(/-/g, '')}`;
+    `EOD-${branchCode}-${selectedDate.replace(/-/g, '')}`;
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleConfirmLockEod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLockError(null);
+    setLocking(true);
+    try {
+      await finalizeAndLockEodRegister({
+        checker: user,
+        date: selectedDate,
+        openingBooks,
+        approvedIssuedBooks,
+        approvedLodgedBooks,
+        expectedClosingBooks,
+        pendingCount,
+        remarks: eodRemarks,
+      });
+      setShowLockConfirm(false);
+      setEodRemarks('');
+    } catch (err) {
+      setLockError(err instanceof Error ? err.message : 'Failed to lock EOD register.');
+    } finally {
+      setLocking(false);
+    }
   };
 
   return (
@@ -58,75 +124,178 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
       <style>{`@media print { @page { size: A4 ${orientation}; margin: 10mm; } }`}</style>
 
       {/* Non-print Control Bar */}
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Workspace</span>
-          </button>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Official EOD Vault Register Print Preview
-            </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Audit-ready A4 layout with dual-custody sign-off footer
-            </p>
+      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                Official EOD Vault Cash Register
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Cash count equals physical balance · Print-ready A4 register &amp; movement schedule
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setOrientation('landscape')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  orientation === 'landscape'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                A4 Landscape
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrientation('portrait')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  orientation === 'portrait'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                A4 Portrait
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowZeroDenoms((prev) => !prev)}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition ${
+                showZeroDenoms
+                  ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200'
+                  : 'border-teal-600 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
+              }`}
+            >
+              {showZeroDenoms ? 'All Denoms' : 'Active Denoms Only'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIncludeMovements((prev) => !prev)}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition ${
+                includeMovements
+                  ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {includeMovements ? 'Movements: On' : 'Movements: Off'}
+            </button>
+
+            {canLockEod && (
+              <button
+                type="button"
+                disabled={pendingCount > 0}
+                onClick={() => {
+                  setLockError(null);
+                  setShowLockConfirm((prev) => !prev);
+                }}
+                title={
+                  pendingCount > 0
+                    ? `Approve or reject ${pendingCount} queued movement(s) before locking EOD`
+                    : 'Lock today’s EOD register and carry forward closing balance'
+                }
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock EOD Day</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print EOD Register</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
-            <button
-              type="button"
-              onClick={() => setOrientation('landscape')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                orientation === 'landscape'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              A4 Landscape
-            </button>
-            <button
-              type="button"
-              onClick={() => setOrientation('portrait')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                orientation === 'portrait'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              A4 Portrait
-            </button>
+        {!isClosed && pendingCount > 0 && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>{pendingCount} movement(s)</strong> are still pending Supervisor recommendation or Manager approval for {selectedDate} and are excluded from Closing Balance until approved.
+            </span>
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+        {showLockConfirm && canLockEod && (
+          <form
+            onSubmit={handleConfirmLockEod}
+            className="p-3.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print Official EOD Sheet</span>
-          </button>
-        </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-emerald-950 dark:text-emerald-200">
+                <strong>Finalize &amp; Lock EOD Register ({selectedDate})</strong> — Locks all
+                movements for this date and carries forward{' '}
+                <strong className="font-mono">{formatLkr(grandClosing)}</strong> as the next
+                day&apos;s Opening Balance.
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="text"
+                value={eodRemarks}
+                onChange={(e) => setEodRemarks(e.target.value)}
+                placeholder="Optional EOD remarks or vault seal reference..."
+                maxLength={500}
+                className="flex-1 min-h-[38px] px-3 text-xs rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900"
+              />
+              <div className="flex items-center gap-2 justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowLockConfirm(false)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={locking || pendingCount > 0}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{locking ? 'Locking...' : 'Confirm & Lock EOD'}</span>
+                </button>
+              </div>
+            </div>
+            {lockError && (
+              <div className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+                {lockError}
+              </div>
+            )}
+          </form>
+        )}
       </div>
 
       {/* Printable Official EOD Sheet */}
       <div className="print-only-sheet bg-white text-slate-950 border border-slate-300 rounded-xl p-5 sm:p-7 shadow-xs space-y-5">
-        {/* Bank & Branch Header */}
+        {/* Institutional Header */}
         <div className="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div>
+          <div className="space-y-1.5">
             <div className="text-[11px] font-bold tracking-wider uppercase text-slate-600">
-              Official End-of-Day Treasury &amp; Vault Cash Register
+              End-of-Day Treasury &amp; Branch Vault Register
             </div>
-            <h1 className="text-xl font-extrabold text-slate-950 mt-0.5">
-              Digital Cash Position — EOD Vault Balancing Sheet
+            <h1 className="text-xl font-extrabold text-slate-950 tracking-tight">
+              Digital Cash Position — Daily Vault Register
             </h1>
-            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1 text-xs">
+            <div className="pt-1 grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1 text-xs">
               <div>
                 <span className="text-slate-500">Branch Code:</span>{' '}
                 <strong className="font-mono">{branchCode}</strong>
@@ -140,217 +309,329 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                 <strong className="font-mono">{selectedDate}</strong>
               </div>
               <div>
-                <span className="text-slate-500">Day of Week:</span>{' '}
+                <span className="text-slate-500">Day:</span>{' '}
                 <strong>{dayOfWeek}</strong>
               </div>
             </div>
+            <div className="text-[11px] text-slate-600">{openingSourceLabel}</div>
           </div>
 
-          <div className="text-left sm:text-right text-[11px] space-y-1 border border-slate-300 rounded-md p-2.5 bg-slate-50 shrink-0">
+          <div className="text-left sm:text-right text-[11px] space-y-1 border border-slate-300 rounded-md p-3 bg-slate-50 shrink-0 min-w-[230px]">
             <div>
-              <span className="text-slate-500">Status:</span>{' '}
-              <strong className={isClosed ? 'text-emerald-800' : 'text-amber-700'}>
-                {isClosed ? 'VERIFIED & CLOSED' : dailyBalance?.status || 'OPEN / DRAFT'}
+              <span className="text-slate-500">Register Status:</span>{' '}
+              <strong className={isClosed ? 'text-emerald-800' : 'text-slate-900'}>
+                {isClosed ? 'CLOSED & LOCKED' : 'LIVE POSITION (OPEN)'}
               </strong>
+            </div>
+            <div>
+              <span className="text-slate-500">Register Ref:</span>{' '}
+              <span className="font-mono font-bold">{registerRef}</span>
+            </div>
+            <div>
+              <span className="text-slate-500">Prepared By:</span>{' '}
+              <span>
+                {user.fullName} ({user.employeeId})
+              </span>
             </div>
             <div>
               <span className="text-slate-500">Printed:</span>{' '}
               <span className="font-mono">{printTimestamp}</span>
             </div>
-            <div>
-              <span className="text-slate-500">Verification ID:</span>{' '}
-              <span className="font-mono font-bold">{verificationId}</span>
-            </div>
           </div>
         </div>
 
-        {/* Side-by-Side 4 Book Summary Tables */}
-        <div
-          className={`grid gap-4 ${
-            orientation === 'landscape' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
-          }`}
-        >
-          {reconciliations.map((book) => (
-            <div
-              key={book.bookType}
-              className="print-avoid-break border border-slate-400 rounded-md overflow-hidden"
-            >
-              <div className="px-3 py-2 bg-slate-100 border-b border-slate-400 flex items-center justify-between gap-2 text-xs font-bold">
-                <span className="truncate">{book.label}</span>
-                <span className="font-mono tabular-nums shrink-0">
-                  Physical: {formatLkr(book.physicalTotalLkr)}
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[10px] border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-300 bg-slate-50 text-slate-700">
-                    <th className="py-1.5 px-2 text-left">Denom</th>
-                    <th className="py-1.5 px-1.5 text-right">Opening</th>
-                    <th className="py-1.5 px-1.5 text-right">Issued (-)</th>
-                    <th className="py-1.5 px-1.5 text-right">Lodged (+)</th>
-                    <th className="py-1.5 px-1.5 text-right">Expected</th>
-                    <th className="py-1.5 px-1.5 text-right">Physical</th>
-                    <th className="py-1.5 px-2 text-right">Variance</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
-                  {book.rows.map((r) => (
-                    <tr key={r.denomination}>
-                      <td className="py-1 px-2 font-semibold whitespace-nowrap">
-                        Rs. {r.denomination.toLocaleString('en-US')}
+        {/* Section 1: Consolidated 4-Book Summary */}
+        <div className="print-avoid-break space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              1. Consolidated Vault Cash Position (LKR)
+            </h2>
+            <span className="text-[11px] text-slate-600">
+              Cash count equals physical vault balance across all four books
+            </span>
+          </div>
+
+          <div className="border border-slate-400 rounded-md overflow-hidden">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-slate-300 bg-slate-100 text-slate-700">
+                  <th className="py-2 px-3 text-left">Vault Book</th>
+                  <th className="py-2 px-3 text-right">Opening Balance</th>
+                  <th className="py-2 px-3 text-right">Approved Lodged (+)</th>
+                  <th className="py-2 px-3 text-right">Approved Issued (-)</th>
+                  <th className="py-2 px-3 text-right">Net Movement</th>
+                  <th className="py-2 px-3 text-right">Closing / Physical Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
+                {reconciliations.map((book) => {
+                  const netMove = book.lodgedTotalLkr - book.issuedTotalLkr;
+                  return (
+                    <tr key={book.bookType}>
+                      <td className="py-2 px-3 font-sans font-semibold text-slate-900">
+                        {book.label}
                       </td>
-                      <td className="py-1 px-1.5 text-right whitespace-nowrap">
-                        <div>{formatPieces(r.openingCount)}</div>
-                        <div className="text-[9px] text-slate-500">
-                          {formatLkr(r.openingLkr, false)}
-                        </div>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {formatLkr(book.openingTotalLkr)}
                       </td>
-                      <td className="py-1 px-1.5 text-right whitespace-nowrap">
-                        <div>{formatPieces(r.issuedCount)}</div>
-                        <div className="text-[9px] text-slate-500">
-                          {formatLkr(r.issuedLkr, false)}
-                        </div>
+                      <td className="py-2 px-3 text-right whitespace-nowrap text-emerald-800">
+                        {formatLkr(book.lodgedTotalLkr)}
                       </td>
-                      <td className="py-1 px-1.5 text-right whitespace-nowrap">
-                        <div>{formatPieces(r.lodgedCount)}</div>
-                        <div className="text-[9px] text-slate-500">
-                          {formatLkr(r.lodgedLkr, false)}
-                        </div>
+                      <td className="py-2 px-3 text-right whitespace-nowrap text-amber-800">
+                        {formatLkr(book.issuedTotalLkr)}
                       </td>
-                      <td className="py-1 px-1.5 text-right font-semibold whitespace-nowrap">
-                        <div>{formatPieces(r.expectedCount)}</div>
-                        <div className="text-[9px] text-slate-600">
-                          {formatLkr(r.expectedLkr, false)}
-                        </div>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {netMove > 0 ? `+${formatLkr(netMove)}` : formatLkr(netMove)}
                       </td>
-                      <td className="py-1 px-1.5 text-right font-semibold whitespace-nowrap">
-                        <div>{formatPieces(r.physicalCount)}</div>
-                        <div className="text-[9px] text-slate-600">
-                          {formatLkr(r.physicalLkr, false)}
-                        </div>
-                      </td>
-                      <td className="py-1 px-2 text-right whitespace-nowrap">
-                        <div>{r.varianceCount > 0 ? `+${r.varianceCount}` : r.varianceCount}</div>
-                        <div className="text-[9px]">{formatLkr(r.varianceLkr, false)}</div>
+                      <td className="py-2 px-3 text-right whitespace-nowrap font-bold text-slate-950">
+                        {formatLkr(book.expectedTotalLkr)}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t border-slate-400 bg-slate-100 font-mono tabular-nums font-bold">
-                    <td className="py-1.5 px-2">Total</td>
-                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                      {formatLkr(book.openingTotalLkr, false)}
-                    </td>
-                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                      {formatLkr(book.issuedTotalLkr, false)}
-                    </td>
-                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                      {formatLkr(book.lodgedTotalLkr, false)}
-                    </td>
-                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                      {formatLkr(book.expectedTotalLkr, false)}
-                    </td>
-                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                      {formatLkr(book.physicalTotalLkr, false)}
-                    </td>
-                    <td className="py-1.5 px-2 text-right whitespace-nowrap">
-                      {book.varianceTotalLkr > 0
-                        ? `+${formatLkr(book.varianceTotalLkr, false)}`
-                        : formatLkr(book.varianceTotalLkr, false)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Consolidated Grand Vault Cash Position Box */}
-        <div className="print-avoid-break border-2 border-slate-900 rounded-md p-4 bg-slate-50">
-          <div className="text-xs font-bold uppercase tracking-wide text-slate-700 mb-2">
-            Consolidated Grand Vault Cash Position (All 4 Books — LKR)
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Grand Opening</div>
-              <div className="font-bold">{formatLkr(grandOpening)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Approved Issued (-)</div>
-              <div className="font-bold">{formatLkr(grandIssued)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Approved Lodged (+)</div>
-              <div className="font-bold">{formatLkr(grandLodged)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Expected Closing</div>
-              <div className="font-bold">{formatLkr(grandExpected)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Physical Vault Count</div>
-              <div className="font-extrabold text-sm">{formatLkr(grandPhysical)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] font-sans text-slate-500">Net Variance</div>
-              <div className="font-bold">
-                {grandVariance > 0 ? `+${formatLkr(grandVariance)}` : formatLkr(grandVariance)}
-              </div>
-            </div>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-900 bg-slate-100 font-mono tabular-nums font-extrabold text-slate-950">
+                  <td className="py-2.5 px-3 font-sans">Grand Total Vault Cash</td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    {formatLkr(grandOpening)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    {formatLkr(grandLodged)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    {formatLkr(grandIssued)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    {grandNetMovement > 0
+                      ? `+${formatLkr(grandNetMovement)}`
+                      : formatLkr(grandNetMovement)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap text-sm">
+                    {formatLkr(grandClosing)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
 
           {dailyBalance?.varianceRemarks && (
-            <div className="mt-3 pt-2 border-t border-slate-300 text-xs">
-              <strong>Variance / EOD Remarks:</strong> {dailyBalance.varianceRemarks}
+            <div className="px-3 py-2 border border-slate-300 rounded bg-slate-50 text-xs">
+              <strong>EOD Remarks:</strong> {dailyBalance.varianceRemarks}
             </div>
           )}
         </div>
 
-        {/* Formal Three-Tier Governance Sign-Off Footer */}
+        {/* Section 2: Denomination Breakdown by Book */}
+        <div className="space-y-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+            2. Denomination Breakdown by Book
+          </h2>
+
+          <div
+            className={`grid gap-4 ${
+              orientation === 'landscape' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
+            {reconciliations.map((book) => {
+              const visibleRows = showZeroDenoms
+                ? book.rows
+                : book.rows.filter(
+                    (r) =>
+                      r.openingCount !== 0 ||
+                      r.lodgedCount !== 0 ||
+                      r.issuedCount !== 0 ||
+                      r.expectedCount !== 0
+                  );
+
+              return (
+                <div
+                  key={book.bookType}
+                  className="print-avoid-break border border-slate-400 rounded-md overflow-hidden"
+                >
+                  <div className="px-3 py-2 bg-slate-100 border-b border-slate-400 flex items-center justify-between gap-2 text-xs font-bold">
+                    <span className="truncate">{book.label}</span>
+                    <span className="font-mono tabular-nums shrink-0">
+                      Closing: {formatLkr(book.expectedTotalLkr)}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[10px] border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-300 bg-slate-50 text-slate-700">
+                          <th className="py-1.5 px-2.5 text-left">Denom</th>
+                          <th className="py-1.5 px-2 text-right">Opening</th>
+                          <th className="py-1.5 px-2 text-right">Lodged (+)</th>
+                          <th className="py-1.5 px-2 text-right">Issued (-)</th>
+                          <th className="py-1.5 px-2.5 text-right">Closing Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
+                        {visibleRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-3 px-2.5 text-center font-sans text-slate-500">
+                              No denomination balances or activity recorded for this book.
+                            </td>
+                          </tr>
+                        ) : (
+                          visibleRows.map((r) => (
+                            <tr key={r.denomination}>
+                              <td className="py-1 px-2.5 font-semibold whitespace-nowrap">
+                                Rs. {r.denomination.toLocaleString('en-US')}
+                              </td>
+                              <td className="py-1 px-2 text-right whitespace-nowrap">
+                                <div>{formatPieces(r.openingCount)}</div>
+                                <div className="text-[9px] text-slate-500">
+                                  {formatLkr(r.openingLkr, false)}
+                                </div>
+                              </td>
+                              <td className="py-1 px-2 text-right whitespace-nowrap">
+                                <div>{formatPieces(r.lodgedCount)}</div>
+                                <div className="text-[9px] text-slate-500">
+                                  {formatLkr(r.lodgedLkr, false)}
+                                </div>
+                              </td>
+                              <td className="py-1 px-2 text-right whitespace-nowrap">
+                                <div>{formatPieces(r.issuedCount)}</div>
+                                <div className="text-[9px] text-slate-500">
+                                  {formatLkr(r.issuedLkr, false)}
+                                </div>
+                              </td>
+                              <td className="py-1 px-2.5 text-right font-semibold whitespace-nowrap">
+                                <div>{formatPieces(r.expectedCount)}</div>
+                                <div className="text-[9px] text-slate-700">
+                                  {formatLkr(r.expectedLkr, false)}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t border-slate-400 bg-slate-100 font-mono tabular-nums font-bold">
+                          <td className="py-1.5 px-2.5">Total</td>
+                          <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                            {formatLkr(book.openingTotalLkr, false)}
+                          </td>
+                          <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                            {formatLkr(book.lodgedTotalLkr, false)}
+                          </td>
+                          <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                            {formatLkr(book.issuedTotalLkr, false)}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                            {formatLkr(book.expectedTotalLkr, false)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Section 3: Approved Vault Movements Schedule */}
+        {includeMovements && (
+          <div className="print-avoid-break space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                3. Approved Vault Cash Movements Schedule ({approvedMovements.length})
+              </h2>
+              {pendingCount > 0 && (
+                <span className="text-[10px] text-amber-800 font-medium">
+                  {pendingCount} pending/recommended movement(s) excluded until Manager approval
+                </span>
+              )}
+            </div>
+
+            <div className="border border-slate-400 rounded-md overflow-hidden">
+              <table className="w-full text-[10px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-300 bg-slate-100 text-slate-700">
+                    <th className="py-1.5 px-2.5 text-left">Ref No</th>
+                    <th className="py-1.5 px-2 text-left">Book</th>
+                    <th className="py-1.5 px-2 text-left">Direction</th>
+                    <th className="py-1.5 px-2 text-left">Category &amp; Counterparty</th>
+                    <th className="py-1.5 px-2 text-left">Dual-Control Sign-Off</th>
+                    <th className="py-1.5 px-2.5 text-right">Amount (LKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {approvedMovements.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-3 px-2.5 text-center text-slate-500">
+                        No approved cash movements recorded on {selectedDate}.
+                      </td>
+                    </tr>
+                  ) : (
+                    approvedMovements.map((m) => (
+                      <tr key={m.id}>
+                        <td className="py-1.5 px-2.5 font-mono font-semibold whitespace-nowrap">
+                          {m.referenceNo}
+                        </td>
+                        <td className="py-1.5 px-2 whitespace-nowrap">
+                          {getBookMeta(m.bookType).shortLabel}
+                        </td>
+                        <td className="py-1.5 px-2 font-semibold whitespace-nowrap">
+                          {m.direction}
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <span className="font-semibold">{m.category}</span> — {m.counterparty}
+                        </td>
+                        <td className="py-1.5 px-2 text-[9px] text-slate-600">
+                          Maker: {m.makerName}
+                          {m.supervisorName ? ` · Sup: ${m.supervisorName}` : ''}
+                          {m.checkerName ? ` · Mgr: ${m.checkerName}` : ''}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold whitespace-nowrap">
+                          {formatLkr(m.totalAmount)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Section 4: Dual-Custody Certification & Sign-Off Footer */}
         <div className="print-avoid-break border-t-2 border-slate-900 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
-            <div className="font-bold text-slate-900">
-              1. Prepared &amp; Counted By (User)
-            </div>
+            <div className="font-bold text-slate-900">1. Prepared By (Vault Officer)</div>
             <div className="text-[11px] space-y-0.5 text-slate-700">
               <div>
-                <strong>Digital Stamp:</strong>{' '}
-                {dailyBalance?.countedByName
-                  ? `${dailyBalance.countedByName} (${dailyBalance.countedByEmployeeId})`
-                  : 'Pending User Count'}
+                <strong>Staff:</strong> {user.fullName} ({user.employeeId})
               </div>
               <div>
-                <strong>Timestamp:</strong>{' '}
-                <span className="font-mono">
-                  {formatFirestoreTimestamp(dailyBalance?.countedAt)}
-                </span>
+                <strong>Generated:</strong>{' '}
+                <span className="font-mono">{printTimestamp}</span>
               </div>
             </div>
             <div className="pt-6 border-b border-slate-500" />
             <div className="flex justify-between text-[10px] text-slate-600">
-              <span>User Signature</span>
+              <span>Officer Signature</span>
               <span>Date / Time</span>
             </div>
           </div>
 
           <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
-            <div className="font-bold text-slate-900">
-              2. Recommended By (Supervisor)
-            </div>
+            <div className="font-bold text-slate-900">2. Custodian Verification (Supervisor)</div>
             <div className="text-[11px] space-y-0.5 text-slate-700">
               <div>
                 <strong>Digital Stamp:</strong>{' '}
                 {dailyBalance?.supervisorName
                   ? `${dailyBalance.supervisorName} (${dailyBalance.supervisorEmployeeId})`
-                  : 'Pending Recommendation'}
+                  : 'Physical Custodian Sign-Off'}
               </div>
               <div>
                 <strong>Timestamp:</strong>{' '}
                 <span className="font-mono">
-                  {formatFirestoreTimestamp(dailyBalance?.recommendedAt)}
+                  {dailyBalance?.recommendedAt
+                    ? formatFirestoreTimestamp(dailyBalance.recommendedAt)
+                    : '____________________'}
                 </span>
               </div>
             </div>
@@ -363,19 +644,21 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
 
           <div className="border border-slate-300 rounded-md p-3.5 space-y-3">
             <div className="font-bold text-slate-900">
-              3. Approved &amp; Locked By (Manager)
+              3. Approved &amp; Vault Seal (Branch Manager)
             </div>
             <div className="text-[11px] space-y-0.5 text-slate-700">
               <div>
                 <strong>Digital Stamp:</strong>{' '}
                 {dailyBalance?.checkerName
                   ? `${dailyBalance.checkerName} (${dailyBalance.checkerEmployeeId})`
-                  : 'Pending Manager Lock'}
+                  : 'Pending EOD Lock / Manual Sign-Off'}
               </div>
               <div>
                 <strong>Timestamp:</strong>{' '}
                 <span className="font-mono">
-                  {formatFirestoreTimestamp(dailyBalance?.closedAt)}
+                  {dailyBalance?.closedAt
+                    ? formatFirestoreTimestamp(dailyBalance.closedAt)
+                    : '____________________'}
                 </span>
               </div>
             </div>

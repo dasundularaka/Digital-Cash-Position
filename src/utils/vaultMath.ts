@@ -39,7 +39,7 @@ export function getRoleLabel(role?: string | null): string {
 export function getRoleCapabilitySummary(role: VaultRole): string {
   switch (role) {
     case 'USER':
-      return 'Submit movements & physical vault counts';
+      return 'Submit vault cash movements & opening stock';
     case 'SUPERVISOR':
       return 'Review & recommend submitted vault entries';
     case 'MANAGER':

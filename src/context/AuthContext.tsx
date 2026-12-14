@@ -106,6 +106,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         raw.active !== mapped.active ||
         raw.role !== mapped.role;
 
+      if (!mapped.active) {
+        return mapped;
+      }
+
       if (needsSync) {
         const patch: Record<string, any> = {
           uid: user.uid,
@@ -198,6 +202,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (legacyDoc) {
         const legacyRaw = legacyDoc.data();
         const mapped = mapRawUserToVaultProfile(user.uid, { ...legacyRaw, uid: user.uid }, branches);
+        if (!mapped.active) {
+          return mapped;
+        }
         const nowIso = new Date().toISOString();
 
         const syncPayload: Record<string, any> = {
@@ -335,7 +342,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setCurrentUser(null);
           setUserProfile(null);
           setViewAsRoleState(null);
-          setAuthError('Your account has been suspended by an Administrator.');
+          setAuthError('Your account is currently suspended. Please ask an Administrator to grant you system access.');
           setLoading(false);
           return;
         }
@@ -419,7 +426,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!profile.active) {
         await fbSignOut(auth).catch(() => {});
-        throw new Error('Your account is currently suspended.');
+        throw new Error('Your account is currently suspended. Please ask an Administrator to grant you system access.');
       }
       setCurrentUser(cred.user);
       setUserProfile(profile);
@@ -456,7 +463,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!profile.active) {
         await fbSignOut(auth).catch(() => {});
-        throw new Error('Your account is currently suspended.');
+        throw new Error('Your account is currently suspended. Please ask an Administrator to grant you system access.');
       }
       setCurrentUser(cred.user);
       setUserProfile(profile);
