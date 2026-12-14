@@ -662,8 +662,8 @@ export async function recommendVaultMovement(params: {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'RECOMMENDED',
       supervisorUid: supervisor.uid,
-      supervisorName: supervisor.fullName,
-      supervisorEmployeeId: supervisor.employeeId,
+      supervisorName: supervisor.fullName.trim().slice(0, 120),
+      supervisorEmployeeId: supervisor.employeeId.trim().slice(0, 40),
       recommendedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -684,8 +684,12 @@ export async function recommendVaultMovement(params: {
       'Movement Recommended'
     );
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Failed to recommend movement.', 'Recommend Movement');
-    showIslandError(msg, 'Recommendation Rejected');
+    const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
+    const detail =
+      rawMsg.includes('permission-denied') || rawMsg.includes('missing or insufficient permissions')
+        ? `Recommend Movement: Security Rule Rejection for branch "${movement.branchCode}" (${movement.date}) as ${getRoleLabel(supervisor.actualRole || supervisor.role)} (${supervisor.branchCode || 'no branch'}).`
+        : formatFirebaseActionError(error, 'Failed to recommend movement.', 'Recommend Movement');
+    showIslandError(detail, 'Recommendation Rejected');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -711,8 +715,8 @@ export async function approveVaultMovement(params: {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'APPROVED',
       checkerUid: checker.uid,
-      checkerName: checker.fullName,
-      checkerEmployeeId: checker.employeeId,
+      checkerName: checker.fullName.trim().slice(0, 120),
+      checkerEmployeeId: checker.employeeId.trim().slice(0, 40),
       rejectedByRole: null,
       rejectionReason: null,
       reviewedAt: serverTimestamp(),
@@ -764,8 +768,8 @@ export async function rejectVaultMovement(params: {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'REJECTED',
       checkerUid: checker.uid,
-      checkerName: checker.fullName,
-      checkerEmployeeId: checker.employeeId,
+      checkerName: checker.fullName.trim().slice(0, 120),
+      checkerEmployeeId: checker.employeeId.trim().slice(0, 40),
       rejectedByRole: checker.role,
       rejectionReason: cleanReason,
       reviewedAt: serverTimestamp(),

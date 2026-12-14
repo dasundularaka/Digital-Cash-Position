@@ -402,6 +402,7 @@ service cloud.firestore {
             && (
               !incoming().diff(existing()).affectedKeys().hasAny(['branchCode']) ||
               !('branchCode' in existing()) || existing().branchCode == null || existing().branchCode == '' ||
+              !(existing().get('branchCode', '') is string && isValidBranchCode(existing().get('branchCode', ''))) ||
               incoming().branchCode == existing().get('branchCode', '')
             )
             && (
@@ -481,7 +482,8 @@ service cloud.firestore {
       // Stage 1 (Supervisor Recommend/Reject PENDING) or Stage 2 (Manager Approve/Reject RECOMMENDED); Super Admin bypasses self-review lock
       allow update: if isSignedIn()
         && isValidId(movementId)
-        && isValidVaultMovement(incoming())
+        && isValidBranchCode(incoming().get('branchCode', ''))
+        && isValidDateStr(incoming().get('date', ''))
         && !isDayClosed(existing().branchCode, existing().date)
         && incoming().updatedAt == request.time
         && (
@@ -496,6 +498,8 @@ service cloud.firestore {
                   'status', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt', 'updatedAt'
                 ])
                 && incoming().supervisorUid == request.auth.uid
+                && incoming().get('supervisorName', '') is string && incoming().get('supervisorName', '').size() <= 120
+                && incoming().get('supervisorEmployeeId', '') is string && incoming().get('supervisorEmployeeId', '').size() <= 40
                 && incoming().recommendedAt == request.time
               ) ||
               (
@@ -504,6 +508,9 @@ service cloud.firestore {
                   'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
                 ])
                 && incoming().checkerUid == request.auth.uid
+                && incoming().get('checkerName', '') is string && incoming().get('checkerName', '').size() <= 120
+                && incoming().get('checkerEmployeeId', '') is string && incoming().get('checkerEmployeeId', '').size() <= 40
+                && (!('rejectedByRole' in incoming()) || incoming().rejectedByRole == null || (incoming().rejectedByRole is string && incoming().rejectedByRole.size() <= 32))
                 && incoming().reviewedAt == request.time
                 && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3 && incoming().rejectionReason.size() <= 500
               )
@@ -517,6 +524,9 @@ service cloud.firestore {
               'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
             ])
             && incoming().checkerUid == request.auth.uid
+            && incoming().get('checkerName', '') is string && incoming().get('checkerName', '').size() <= 120
+            && incoming().get('checkerEmployeeId', '') is string && incoming().get('checkerEmployeeId', '').size() <= 40
+            && (!('rejectedByRole' in incoming()) || incoming().rejectedByRole == null || (incoming().rejectedByRole is string && incoming().rejectedByRole.size() <= 32))
             && incoming().reviewedAt == request.time
             && (
               (incoming().status == 'APPROVED' && incoming().get('rejectionReason', null) == null) ||

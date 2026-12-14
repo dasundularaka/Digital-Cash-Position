@@ -137,12 +137,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               : mapped.role === 'ADMIN'
               ? rawIsAdmin
               : rawRole === mapped.role;
-          const rawBranchCode = raw.branchCode ? normalizeBranchCode(raw.branchCode) : '';
+          const rawBranchExact = typeof raw.branchCode === 'string' ? raw.branchCode.trim() : '';
           const branchMatchesFirestore =
             mapped.role === 'ADMIN' ||
             mapped.role === 'SUPER_ADMIN' ||
             !mapped.branchCode ||
-            rawBranchCode === mapped.branchCode;
+            rawBranchExact === mapped.branchCode;
 
           if (raw.active === false || !roleMatchesFirestore || !branchMatchesFirestore) {
             if (
