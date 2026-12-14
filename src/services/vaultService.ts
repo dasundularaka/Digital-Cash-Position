@@ -807,7 +807,11 @@ export async function savePhysicalVaultCount(params: {
   submitForSignoff: boolean;
   existingRecord: DailyBalanceRecord | null;
 }): Promise<void> {
-  const balanceId = `${params.actor.branchCode}_${params.date}`;
+  const cleanBranchCode = normalizeBranchCode(params.actor.branchCode).slice(0, 24);
+  if (!cleanBranchCode) {
+    throw new Error('Select a valid branch before saving a physical vault count.');
+  }
+  const balanceId = `${cleanBranchCode}_${params.date}`;
   const path = `daily_balances/${balanceId}`;
   const openingTotalLkr = calculateFourBooksTotalLkr(params.openingBooks);
   const expectedClosingTotalLkr = calculateFourBooksTotalLkr(params.expectedClosingBooks);
@@ -824,12 +828,13 @@ export async function savePhysicalVaultCount(params: {
 
   try {
     const existingSnap = await getDoc(docRef);
-    if (existingSnap.exists() && existingSnap.data()?.status === 'CLOSED') {
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
+    if (existingData?.status === 'CLOSED') {
       throw new Error(`EOD Register for ${params.date} is already CLOSED and locked.`);
     }
 
     const mutableFields: Record<string, any> = {
-      branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
+      branchName: (params.actor.branchName?.trim() || cleanBranchCode || 'Branch').slice(0, 120),
       status,
       openingBooks: normalizeFourBookCounts(params.openingBooks),
       approvedIssuedBooks: normalizeFourBookCounts(params.approvedIssuedBooks),
@@ -842,8 +847,8 @@ export async function savePhysicalVaultCount(params: {
       varianceTotalLkr,
       varianceRemarks: cleanRemarks,
       countedByUid: params.actor.uid.slice(0, 128),
-      countedByName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
-      countedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+      countedByName: (params.actor.fullName?.trim() || 'Staff Member').slice(0, 120),
+      countedByEmployeeId: (params.actor.employeeId?.trim() || 'STAFF').slice(0, 40),
       countedAt: serverTimestamp(),
       supervisorUid: null,
       supervisorName: null,
@@ -857,15 +862,16 @@ export async function savePhysicalVaultCount(params: {
       updatedAt: serverTimestamp(),
     };
 
-    if (existingSnap.exists()) {
-      if (!existingSnap.data()?.createdAt) {
-        mutableFields.createdAt = serverTimestamp();
-      }
+    if (existingData) {
+      if (!existingData.id) mutableFields.id = balanceId;
+      if (!existingData.branchCode) mutableFields.branchCode = cleanBranchCode;
+      if (!existingData.date) mutableFields.date = params.date;
+      if (!existingData.createdAt) mutableFields.createdAt = serverTimestamp();
       await updateDoc(docRef, mutableFields);
     } else {
       await setDoc(docRef, {
         id: balanceId,
-        branchCode: params.actor.branchCode.slice(0, 24),
+        branchCode: cleanBranchCode,
         date: params.date,
         ...mutableFields,
         createdAt: serverTimestamp(),

@@ -355,24 +355,13 @@ service cloud.firestore {
         && data.get('updatedAt', null) == request.time;
     }
 
-    function isValidDailyBalance(data) {
+    function isValidDailyBalanceFields(data) {
       return data.keys().hasAll([
           'id', 'branchCode', 'branchName', 'date', 'status',
           'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
           'expectedClosingBooks', 'physicalCountBooks',
           'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
           'varianceTotalLkr', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'branchCode', 'branchName', 'date', 'status',
-          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
-          'expectedClosingBooks', 'physicalCountBooks',
-          'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
-          'varianceTotalLkr', 'varianceRemarks',
-          'countedByUid', 'countedByName', 'countedByEmployeeId', 'countedAt',
-          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
-          'checkerUid', 'checkerName', 'checkerEmployeeId', 'closedAt',
-          'verificationHash', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidBranchCode(data.branchCode)
@@ -404,6 +393,21 @@ service cloud.firestore {
         && (!('verificationHash' in data) || data.verificationHash == null || (data.verificationHash is string && data.verificationHash.size() <= 128))
         && isValidTimestampOrStrOrInt(data.createdAt)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyBalanceCreatePayload(data) {
+      return isValidDailyBalanceFields(data)
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'branchName', 'date', 'status',
+          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+          'expectedClosingBooks', 'physicalCountBooks',
+          'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
+          'varianceTotalLkr', 'varianceRemarks',
+          'countedByUid', 'countedByName', 'countedByEmployeeId', 'countedAt',
+          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'closedAt',
+          'verificationHash', 'createdAt', 'updatedAt'
+        ]);
     }
 
     function isValidAuditLog(data) {
@@ -713,7 +717,7 @@ service cloud.firestore {
       // User (or Super Admin) saves physical vault count (OPEN or COUNT_SUBMITTED)
       allow create: if isSignedIn()
         && isValidId(balanceId)
-        && isValidDailyBalance(incoming())
+        && isValidDailyBalanceCreatePayload(incoming())
         && incoming().id == balanceId
         && balanceId == dailyBalanceDocId(incoming().branchCode, incoming().date)
         && incoming().createdAt == request.time
@@ -734,11 +738,13 @@ service cloud.firestore {
       // User edits count while OPEN/COUNT_SUBMITTED (or Super Admin before CLOSED); Supervisor recommends; Manager locks CLOSED
       allow update: if isSignedIn()
         && isValidId(balanceId)
-        && isValidDailyBalance(incoming())
-        && existing().status != 'CLOSED'
-        && incoming().id == existing().id
-        && incoming().branchCode == existing().branchCode
-        && incoming().date == existing().date
+        && isValidDailyBalanceFields(incoming())
+        && existing().get('status', 'OPEN') != 'CLOSED'
+        && incoming().id == balanceId
+        && balanceId == dailyBalanceDocId(incoming().branchCode, incoming().date)
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && (!('branchCode' in existing()) || incoming().branchCode == existing().branchCode)
+        && (!('date' in existing()) || incoming().date == existing().date)
         && (
           (
             'createdAt' in existing()
@@ -751,10 +757,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isUserForBranch(existing().branchCode)
-            && (isSuperAdmin() || existing().status in ['OPEN', 'COUNT_SUBMITTED'])
+            isUserForBranch(incoming().branchCode)
+            && (isSuperAdmin() || existing().get('status', 'OPEN') in ['OPEN', 'COUNT_SUBMITTED'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'branchName', 'status', 'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+              'id', 'branchCode', 'date', 'branchName', 'status',
+              'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
               'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
               'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
               'varianceRemarks', 'countedByUid', 'countedByName', 'countedByEmployeeId',
@@ -775,8 +782,8 @@ service cloud.firestore {
             && incoming().get('closedAt', null) == null
           ) ||
           (
-            isSupervisorForBranch(existing().branchCode)
-            && existing().status == 'COUNT_SUBMITTED'
+            isSupervisorForBranch(incoming().branchCode)
+            && existing().get('status', 'OPEN') == 'COUNT_SUBMITTED'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId',
               'recommendedAt', 'updatedAt'
@@ -790,8 +797,8 @@ service cloud.firestore {
             && (isSuperAdmin() || existing().countedByUid != request.auth.uid)
           ) ||
           (
-            isManagerForBranch(existing().branchCode)
-            && existing().status == 'RECOMMENDED'
+            isManagerForBranch(incoming().branchCode)
+            && existing().get('status', 'OPEN') == 'RECOMMENDED'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'checkerUid', 'checkerName', 'checkerEmployeeId',
               'closedAt', 'verificationHash', 'updatedAt'
