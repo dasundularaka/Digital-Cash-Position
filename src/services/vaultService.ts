@@ -206,18 +206,18 @@ export async function appendVaultAuditLog(params: {
 
   const payload = sanitizeFirestoreData({
     id,
-    branchCode: safeBranch,
+    branchCode: safeBranch.slice(0, 24),
     date: params.date || getTodayDateStr(),
-    action: params.action,
-    actorUid: params.actor.uid,
-    actorName: params.actor.fullName,
-    actorEmployeeId: params.actor.employeeId,
-    actorEmail: params.actor.email || '',
-    actorRole: actualRole,
-    actedAsRole,
-    targetType: params.targetType,
-    targetId: params.targetId,
-    summary: params.summary.slice(0, 480),
+    action: params.action.trim().slice(0, 64),
+    actorUid: params.actor.uid.slice(0, 128),
+    actorName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
+    actorEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    actorEmail: (params.actor.email || '').trim().slice(0, 160),
+    actorRole: String(actualRole).slice(0, 32),
+    actedAsRole: String(actedAsRole).slice(0, 32),
+    targetType: params.targetType.trim().slice(0, 40),
+    targetId: params.targetId.trim().slice(0, 128),
+    summary: params.summary.trim().slice(0, 500),
     amountLkr: typeof params.amountLkr === 'number' ? params.amountLkr : null,
     createdAt: serverTimestamp(),
   });
@@ -537,13 +537,13 @@ export async function saveBranchOpeningBalance(params: {
 
   try {
     await setDoc(doc(db, 'vault_openings', params.branchCode), {
-      branchCode: params.branchCode,
-      branchName: params.branchName,
+      branchCode: params.branchCode.slice(0, 24),
+      branchName: (params.branchName || params.branchCode).trim().slice(0, 120),
       effectiveDate: params.effectiveDate,
       books: normalized,
       totalLkr,
-      updatedByUid: params.actor.uid,
-      updatedByName: params.actor.fullName,
+      updatedByUid: params.actor.uid.slice(0, 128),
+      updatedByName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
       updatedAt: serverTimestamp(),
     });
 
@@ -585,24 +585,24 @@ export async function createVaultMovement(params: {
   const id = makeDocId('mov');
   const movement: VaultMovement = {
     id,
-    branchCode: params.actor.branchCode,
-    branchName: params.actor.branchName,
+    branchCode: params.actor.branchCode.slice(0, 24),
+    branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
     date: params.date,
     bookType: params.bookType,
     direction: params.direction,
-    category: params.category.trim(),
-    referenceNo: params.referenceNo.trim(),
-    counterparty: params.counterparty.trim(),
-    remarks: (params.remarks || '').trim(),
+    category: params.category.trim().slice(0, 80),
+    referenceNo: params.referenceNo.trim().slice(0, 64),
+    counterparty: params.counterparty.trim().slice(0, 120),
+    remarks: (params.remarks || '').trim().slice(0, 500),
     denominations: normalizedDenoms,
     totalAmount,
     status: 'PENDING',
-    makerUid: params.actor.uid,
-    makerName: params.actor.fullName,
-    makerEmployeeId: params.actor.employeeId,
-    makerEmail: params.actor.email,
-    makerRole: params.actor.actualRole || params.actor.role,
-    actedAsRole: params.actor.role,
+    makerUid: params.actor.uid.slice(0, 128),
+    makerName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
+    makerEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    makerEmail: (params.actor.email || '').trim().slice(0, 160),
+    makerRole: String(params.actor.actualRole || params.actor.role).slice(0, 32),
+    actedAsRole: String(params.actor.role).slice(0, 32),
     supervisorUid: null,
     supervisorName: null,
     supervisorEmployeeId: null,
@@ -819,8 +819,8 @@ export async function savePhysicalVaultCount(params: {
   try {
     const payload: Record<string, any> = {
       id: balanceId,
-      branchCode: params.actor.branchCode,
-      branchName: params.actor.branchName,
+      branchCode: params.actor.branchCode.slice(0, 24),
+      branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
       date: params.date,
       status,
       openingBooks: normalizeFourBookCounts(params.openingBooks),
@@ -832,10 +832,10 @@ export async function savePhysicalVaultCount(params: {
       expectedClosingTotalLkr,
       physicalCountTotalLkr,
       varianceTotalLkr,
-      varianceRemarks: params.varianceRemarks.trim() || null,
-      countedByUid: params.actor.uid,
-      countedByName: params.actor.fullName,
-      countedByEmployeeId: params.actor.employeeId,
+      varianceRemarks: params.varianceRemarks.trim().slice(0, 500) || null,
+      countedByUid: params.actor.uid.slice(0, 128),
+      countedByName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
+      countedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
       countedAt: serverTimestamp(),
       supervisorUid: null,
       supervisorName: null,
@@ -905,9 +905,9 @@ export async function recommendEodCount(params: {
   try {
     await updateDoc(doc(db, 'daily_balances', balance.id), {
       status: 'RECOMMENDED',
-      supervisorUid: supervisor.uid,
-      supervisorName: supervisor.fullName,
-      supervisorEmployeeId: supervisor.employeeId,
+      supervisorUid: supervisor.uid.slice(0, 128),
+      supervisorName: (supervisor.fullName || 'Supervisor').trim().slice(0, 120),
+      supervisorEmployeeId: (supervisor.employeeId || 'SUP').trim().slice(0, 40),
       recommendedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -975,11 +975,11 @@ export async function verifyAndCloseEod(params: {
   try {
     await updateDoc(doc(db, 'daily_balances', balance.id), {
       status: 'CLOSED',
-      checkerUid: checker.uid,
-      checkerName: checker.fullName,
-      checkerEmployeeId: checker.employeeId,
+      checkerUid: checker.uid.slice(0, 128),
+      checkerName: (checker.fullName || 'Manager').trim().slice(0, 120),
+      checkerEmployeeId: (checker.employeeId || 'MGR').trim().slice(0, 40),
       closedAt: serverTimestamp(),
-      verificationHash,
+      verificationHash: verificationHash.slice(0, 128),
       updatedAt: serverTimestamp(),
     });
 
@@ -1018,12 +1018,12 @@ export async function saveVaultBranch(params: {
     await setDoc(
       doc(db, 'branches', id),
       sanitizeFirestoreData({
-        id,
-        branchCode: cleanCode,
-        name: params.branch.name.trim(),
-        address: params.branch.address?.trim() || '',
-        telephone: params.branch.telephone?.trim() || '',
-        email: params.branch.email?.trim() || '',
+        id: id.slice(0, 128),
+        branchCode: cleanCode.slice(0, 24),
+        name: params.branch.name.trim().slice(0, 120),
+        address: (params.branch.address?.trim() || '').slice(0, 240),
+        telephone: (params.branch.telephone?.trim() || '').slice(0, 40),
+        email: (params.branch.email?.trim() || '').slice(0, 160),
         active: params.branch.active !== false,
         createdAt: params.branch.createdAt || nowIso,
         updatedAt: nowIso,
@@ -1070,10 +1070,10 @@ export async function adminCreateVaultUser(params: {
   }
 
   const nowIso = new Date().toISOString();
-  const cleanBranchCode = normalizeBranchCode(params.branchCode);
-  const cleanBranchName = params.branchName.trim();
-  const cleanName = params.fullName.trim();
-  const cleanEmpId = params.employeeId.trim();
+  const cleanBranchCode = normalizeBranchCode(params.branchCode).slice(0, 24);
+  const cleanBranchName = params.branchName.trim().slice(0, 120);
+  const cleanName = params.fullName.trim().slice(0, 120);
+  const cleanEmpId = params.employeeId.trim().slice(0, 40);
 
   // Mode 1: Link directly by known Firebase Auth UID (no password or Auth API call needed)
   if (mode === 'existing_uid') {

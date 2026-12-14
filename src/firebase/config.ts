@@ -69,7 +69,6 @@ export function getProjectFirestore(databaseId: string): Firestore {
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
 
 let connectionTested = false;
 export async function testFirestoreConnection(): Promise<void> {

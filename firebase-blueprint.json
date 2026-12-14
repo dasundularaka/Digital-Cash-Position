@@ -6,6 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
+        "docId": { "type": "string", "maxLength": 128 },
         "id": { "type": "string", "maxLength": 128 },
         "employeeId": { "type": "string", "maxLength": 40 },
         "employeeNumber": { "type": "string", "maxLength": 40 },
@@ -17,6 +18,7 @@
         "branch": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["USER", "SUPERVISOR", "MANAGER", "ADMIN", "SUPER_ADMIN"] },
         "active": { "type": "boolean" },
+        "pendingLink": { "type": "boolean" },
         "themePreference": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -44,7 +46,7 @@
     },
     "VaultOpeningBalance": {
       "title": "Branch Vault Opening Balance",
-      "description": "Initial baseline denomination stock across all four vault books for a branch",
+      "description": "Initial baseline denomination stock across all four vault books (Running Cash, New Notes, Coins, Sundries & Unserviceable) for a branch",
       "type": "object",
       "properties": {
         "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },

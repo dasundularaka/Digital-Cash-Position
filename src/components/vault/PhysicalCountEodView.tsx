@@ -90,7 +90,8 @@ export const PhysicalCountEodView: React.FC<PhysicalCountEodViewProps> = ({
   const isCountSubmitted = dailyBalance?.status === 'COUNT_SUBMITTED';
   const isRecommended = dailyBalance?.status === 'RECOMMENDED';
 
-  const canEditCount = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isClosed;
+  const canEditCount =
+    (user.role === 'SUPER_ADMIN' || (user.role === 'USER' && !isRecommended)) && !isClosed;
 
   const isSupervisorRole = user.role === 'SUPERVISOR' || user.role === 'SUPER_ADMIN';
   const canSupervisorRecommend =
