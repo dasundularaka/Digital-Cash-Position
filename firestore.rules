@@ -229,28 +229,6 @@ service cloud.firestore {
         && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp);
     }
 
-    function isImmutableMovementFieldsUnchanged() {
-      return incoming().id == existing().id
-        && incoming().branchCode == existing().branchCode
-        && incoming().branchName == existing().branchName
-        && incoming().date == existing().date
-        && incoming().bookType == existing().bookType
-        && incoming().direction == existing().direction
-        && incoming().category == existing().category
-        && incoming().referenceNo == existing().referenceNo
-        && incoming().counterparty == existing().counterparty
-        && incoming().get('remarks', '') == existing().get('remarks', '')
-        && incoming().denominations == existing().denominations
-        && incoming().totalAmount == existing().totalAmount
-        && incoming().makerUid == existing().makerUid
-        && incoming().makerName == existing().makerName
-        && incoming().makerEmployeeId == existing().makerEmployeeId
-        && incoming().get('makerEmail', '') == existing().get('makerEmail', '')
-        && incoming().get('makerRole', '') == existing().get('makerRole', '')
-        && incoming().get('actedAsRole', '') == existing().get('actedAsRole', '')
-        && incoming().createdAt == existing().createdAt;
-    }
-
     function isValidDailyBalance(data) {
       return data.keys().hasAll([
           'id', 'branchCode', 'branchName', 'date', 'status',
@@ -476,7 +454,6 @@ service cloud.firestore {
         && isValidId(movementId)
         && isValidVaultMovement(incoming())
         && !isDayClosed(existing().branchCode, existing().date)
-        && isImmutableMovementFieldsUnchanged()
         && incoming().updatedAt == request.time
         && (
           (
