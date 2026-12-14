@@ -36,6 +36,8 @@ export interface VaultUserProfile {
   updatedAt?: string;
   /** Optional legacy fields preserved from existing database records */
   legacyRole?: string;
+  /** True when pre-provisioned by email and awaiting the user's first verified sign-in */
+  pendingLink?: boolean;
 }
 
 export interface VaultBranch {

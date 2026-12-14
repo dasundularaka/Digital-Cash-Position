@@ -2,6 +2,7 @@ import { initializeApp, deleteApp } from 'firebase/app';
 import {
   getAuth,
   createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
 import {
@@ -19,7 +20,7 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, firebaseConfig } from '../firebase/config';
+import { db, firebaseConfig, getProjectFirestore } from '../firebase/config';
 import { handleFirestoreError, OperationType } from '../firebase/errors';
 import {
   DailyBalanceRecord,
@@ -67,6 +68,15 @@ export function formatFirebaseActionError(
   if (lower.includes('operation-not-allowed')) {
     return 'Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication -> Sign-in method.';
   }
+  if (lower.includes('email-already-in-use')) {
+    return 'This email already exists in Firebase Authentication (shared across databases in this project). Enter their existing password, paste their Auth UID, or use "Link Existing Auth User (No Password)".';
+  }
+  if (lower.includes('wrong-password') || lower.includes('invalid-credential')) {
+    return 'Password did not match the existing Firebase Auth account for this email. Use "Link Existing Auth User" to grant access without resetting their password, or sync from the other database.';
+  }
+  if (lower.includes('weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
     const prefix = contextLabel ? `${contextLabel}: ` : '';
     return `${prefix}Security Rule Rejection: Your role, branch assignment, or day-lock status does not permit this operation.`;
@@ -78,6 +88,11 @@ export function formatFirebaseActionError(
     return 'Database daily quota reached. Please try again later.';
   }
   return raw || fallback;
+}
+
+export function makePreProvisionedUserDocId(email: string): string {
+  const clean = email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+  return `pre_${clean}`;
 }
 
 function makeDocId(prefix: string): string {
@@ -170,6 +185,7 @@ export function mapRawUserToVaultProfile(
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
     legacyRole: rawRole !== role ? rawRole : undefined,
+    pendingLink: docId.startsWith('pre_'),
   };
 }
 
@@ -278,9 +294,26 @@ export function subscribeToVaultUsers(
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs
-        .map((d) => mapRawUserToVaultProfile(d.id, d.data() as Record<string, any>, branches))
-        .sort((a, b) => a.fullName.localeCompare(b.fullName));
+      const mapped = snap.docs.map((d) =>
+        mapRawUserToVaultProfile(d.id, d.data() as Record<string, any>, branches)
+      );
+      // If both a pre-provisioned doc (`pre_...`) and a real Auth UID doc exist for the same email, prefer the linked UID doc
+      const byEmail = new Map<string, VaultUserProfile>();
+      const noEmail: VaultUserProfile[] = [];
+      for (const u of mapped) {
+        const key = u.email.trim().toLowerCase();
+        if (!key) {
+          noEmail.push(u);
+          continue;
+        }
+        const existing = byEmail.get(key);
+        if (!existing || (existing.pendingLink && !u.pendingLink)) {
+          byEmail.set(key, u);
+        }
+      }
+      const list = [...byEmail.values(), ...noEmail].sort((a, b) =>
+        a.fullName.localeCompare(b.fullName)
+      );
       onData(list);
     },
     (err) => {
@@ -1015,18 +1048,131 @@ export async function saveVaultBranch(params: {
 export async function adminCreateVaultUser(params: {
   actor: VaultUserProfile;
   email: string;
-  password: string;
+  password?: string;
   fullName: string;
   employeeId: string;
   branchCode: string;
   branchName: string;
   role: VaultRole;
+  linkMode?: 'auto' | 'existing_uid' | 'pre_provision';
+  existingUid?: string;
 }): Promise<VaultUserProfile> {
   const actorIsOwner = isActorSuperAdmin(params.actor);
   const cleanEmail = params.email.trim().toLowerCase();
+  const mode = params.linkMode || 'auto';
 
   if (!actorIsOwner && (params.role === 'SUPER_ADMIN' || cleanEmail === SYSTEM_OWNER_EMAIL)) {
     throw new Error('Access Denied: Only the Super Admin can provision or assign Super Admin accounts.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanBranchCode = normalizeBranchCode(params.branchCode);
+  const cleanBranchName = params.branchName.trim();
+  const cleanName = params.fullName.trim();
+  const cleanEmpId = params.employeeId.trim();
+
+  // Mode 1: Link directly by known Firebase Auth UID (no password or Auth API call needed)
+  if (mode === 'existing_uid') {
+    const cleanUid = (params.existingUid || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanUid)) {
+      throw new Error('Please enter a valid Firebase Auth UID (4–128 alphanumeric, hyphen, or underscore characters).');
+    }
+    const profile: VaultUserProfile = {
+      uid: cleanUid,
+      docId: cleanUid,
+      employeeId: cleanEmpId,
+      fullName: cleanName,
+      email: cleanEmail,
+      branchCode: cleanBranchCode,
+      branchName: cleanBranchName,
+      role: params.role,
+      active: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      pendingLink: false,
+    };
+    try {
+      await setDoc(doc(db, 'users', cleanUid), {
+        ...profile,
+        id: cleanUid,
+        name: profile.fullName,
+        employeeNumber: profile.employeeId,
+        branch: profile.branchName,
+      });
+      await appendVaultAuditLog({
+        branchCode: profile.branchCode || 'SYSTEM',
+        date: getTodayDateStr(),
+        action: 'USER_LINKED_BY_UID',
+        actor: params.actor,
+        targetType: 'user',
+        targetId: cleanUid,
+        summary: `Linked existing Firebase Auth user ${profile.fullName} (${profile.employeeId}, ${profile.email}) as ${getRoleLabel(profile.role)} @ ${profile.branchCode}`,
+      });
+      showIslandSuccess(
+        `Added ${profile.fullName} (${getRoleLabel(profile.role)}) using their existing Firebase Auth UID.`,
+        'Existing User Added'
+      );
+      return profile;
+    } catch (error) {
+      const msg = formatFirebaseActionError(error, 'Could not save user profile.', 'Link Existing User');
+      showIslandError(msg, 'Add User Failed');
+      throw new Error(msg);
+    }
+  }
+
+  // Mode 2: Pre-provision by email (user claims their profile automatically on verified/Google sign-in)
+  if (mode === 'pre_provision') {
+    if (cleanEmail.length > 120) {
+      throw new Error('Email must be 120 characters or fewer for email-based linking.');
+    }
+    const preDocId = makePreProvisionedUserDocId(cleanEmail);
+    const profile: VaultUserProfile = {
+      uid: preDocId,
+      docId: preDocId,
+      employeeId: cleanEmpId,
+      fullName: cleanName,
+      email: cleanEmail,
+      branchCode: cleanBranchCode,
+      branchName: cleanBranchName,
+      role: params.role,
+      active: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      pendingLink: true,
+    };
+    try {
+      await setDoc(doc(db, 'users', preDocId), {
+        ...profile,
+        id: preDocId,
+        name: profile.fullName,
+        employeeNumber: profile.employeeId,
+        branch: profile.branchName,
+      });
+      await appendVaultAuditLog({
+        branchCode: profile.branchCode || 'SYSTEM',
+        date: getTodayDateStr(),
+        action: 'USER_PRE_PROVISIONED',
+        actor: params.actor,
+        targetType: 'user',
+        targetId: preDocId,
+        summary: `Pre-provisioned ${getRoleLabel(profile.role)} access for existing Auth email ${profile.email} (${profile.fullName}, ${profile.employeeId}) @ ${profile.branchCode}`,
+      });
+      showIslandSuccess(
+        `Granted ${getRoleLabel(profile.role)} access for ${profile.email}. They can now sign in with Google or verified email.`,
+        'Access Granted'
+      );
+      return profile;
+    } catch (error) {
+      const msg = formatFirebaseActionError(error, 'Could not pre-provision user.', 'Pre-Provision User');
+      showIslandError(msg, 'Add User Failed');
+      throw new Error(msg);
+    }
+  }
+
+  // Mode 3 ('auto'): Create new Firebase Auth account, or if email already exists in the project's Auth, sign in with that password to link their real UID
+  const rawPassword = params.password || '';
+  if (rawPassword.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
   }
 
   const secondaryAppName = `vault-admin-user-${Date.now()}`;
@@ -1034,22 +1180,38 @@ export async function adminCreateVaultUser(params: {
   const secondaryAuth = getAuth(secondaryApp);
 
   try {
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, params.password);
-    const uid = cred.user.uid;
-    await signOut(secondaryAuth).catch(() => {});
+    let uid: string;
+    let linkedExistingAuth = false;
 
-    const nowIso = new Date().toISOString();
+    try {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, rawPassword);
+      uid = cred.user.uid;
+    } catch (authErr: any) {
+      const code = String(authErr?.code || authErr?.message || '').toLowerCase();
+      if (code.includes('email-already-in-use')) {
+        const existingCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, rawPassword);
+        uid = existingCred.user.uid;
+        linkedExistingAuth = true;
+      } else {
+        throw authErr;
+      }
+    } finally {
+      await signOut(secondaryAuth).catch(() => {});
+    }
+
     const profile: VaultUserProfile = {
       uid,
-      employeeId: params.employeeId.trim(),
-      fullName: params.fullName.trim(),
+      docId: uid,
+      employeeId: cleanEmpId,
+      fullName: cleanName,
       email: cleanEmail,
-      branchCode: normalizeBranchCode(params.branchCode),
-      branchName: params.branchName.trim(),
+      branchCode: cleanBranchCode,
+      branchName: cleanBranchName,
       role: params.role,
       active: true,
       createdAt: nowIso,
       updatedAt: nowIso,
+      pendingLink: false,
     };
 
     await setDoc(doc(db, 'users', uid), {
@@ -1063,16 +1225,18 @@ export async function adminCreateVaultUser(params: {
     await appendVaultAuditLog({
       branchCode: profile.branchCode || 'SYSTEM',
       date: getTodayDateStr(),
-      action: 'USER_CREATED',
+      action: linkedExistingAuth ? 'USER_LINKED_EXISTING_AUTH' : 'USER_CREATED',
       actor: params.actor,
       targetType: 'user',
       targetId: uid,
-      summary: `Provisioned ${getRoleLabel(profile.role)} user ${profile.fullName} (${profile.employeeId}, ${profile.email}) @ ${profile.branchCode}`,
+      summary: `${linkedExistingAuth ? 'Linked existing Firebase Auth' : 'Provisioned'} ${getRoleLabel(profile.role)} user ${profile.fullName} (${profile.employeeId}, ${profile.email}) @ ${profile.branchCode}`,
     });
 
     showIslandSuccess(
-      `Created ${getRoleLabel(profile.role)} account for ${profile.fullName}.`,
-      'Staff Provisioned'
+      linkedExistingAuth
+        ? `Linked existing Firebase Auth account for ${profile.fullName} (${getRoleLabel(profile.role)}) to this database.`
+        : `Created ${getRoleLabel(profile.role)} account for ${profile.fullName}.`,
+      linkedExistingAuth ? 'Existing Account Linked' : 'Staff Provisioned'
     );
     return profile;
   } catch (error) {
@@ -1082,6 +1246,190 @@ export async function adminCreateVaultUser(params: {
   } finally {
     await deleteApp(secondaryApp).catch(() => {});
   }
+}
+
+export interface ProjectDbSyncResult {
+  sourceDatabaseId: string;
+  importedUsers: number;
+  skippedExisting: number;
+  skippedProtected: number;
+  importedBranches: number;
+}
+
+export async function syncUsersFromProjectDatabase(params: {
+  actor: VaultUserProfile;
+  sourceDatabaseId: string;
+  defaultBranchCode: string;
+  defaultBranchName: string;
+  defaultRole: VaultRole;
+  syncMissingBranches: boolean;
+  existingUsers: VaultUserProfile[];
+  existingBranches: VaultBranch[];
+}): Promise<ProjectDbSyncResult> {
+  const sourceDbId = params.sourceDatabaseId.trim() || '(default)';
+  if (sourceDbId === firebaseConfig.firestoreDatabaseId) {
+    throw new Error('Source database must be different from the active database.');
+  }
+
+  const actorIsOwner = isActorSuperAdmin(params.actor);
+  if (!actorIsOwner && params.defaultRole === 'SUPER_ADMIN') {
+    throw new Error('Only the Super Admin can assign the Super Admin role during sync.');
+  }
+
+  const sourceDb = getProjectFirestore(sourceDbId);
+  const nowIso = new Date().toISOString();
+
+  // Build branch list (optionally syncing missing branches from the source database)
+  const knownBranches = [...params.existingBranches];
+  let importedBranches = 0;
+
+  if (params.syncMissingBranches) {
+    try {
+      const sourceBranchSnap = await getDocs(query(collection(sourceDb, 'branches'), limit(200)));
+      const existingCodes = new Set(knownBranches.map((b) => b.branchCode));
+
+      for (const bDoc of sourceBranchSnap.docs) {
+        const raw = bDoc.data() as Record<string, any>;
+        const code = normalizeBranchCode(raw.branchCode || bDoc.id);
+        const name = String(raw.name || '').trim();
+        if (!code || !name || existingCodes.has(code)) continue;
+
+        const branchId = String(raw.id || bDoc.id).replace(/[^a-zA-Z0-9_-]/g, '_') || `br_${code.toLowerCase()}`;
+        await setDoc(
+          doc(db, 'branches', branchId),
+          sanitizeFirestoreData({
+            id: branchId,
+            branchCode: code,
+            name,
+            address: raw.address ? String(raw.address).slice(0, 240) : '',
+            telephone: raw.telephone ? String(raw.telephone).slice(0, 40) : '',
+            email: raw.email ? String(raw.email).slice(0, 160) : '',
+            active: raw.active !== false,
+            createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+        const added: VaultBranch = { id: branchId, branchCode: code, name, active: raw.active !== false };
+        knownBranches.push(added);
+        existingCodes.add(code);
+        importedBranches++;
+      }
+    } catch {
+      // Source database may not have a branches collection or may restrict reading branches; continue with user sync
+    }
+  }
+
+  let sourceUserSnap;
+  try {
+    sourceUserSnap = await getDocs(query(collection(sourceDb, 'users'), limit(300)));
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (rawMsg.includes('permission-denied') || rawMsg.includes('missing or insufficient permissions')) {
+      throw new Error(
+        `Access denied reading "users" from database "${sourceDbId}". Ensure your account has admin read access on "${sourceDbId}", or add existing users directly via Add Staff -> Link Existing Auth User.`
+      );
+    }
+    throw new Error(formatFirebaseActionError(err, `Failed to read users from "${sourceDbId}".`, 'Database Sync'));
+  }
+
+  const existingUids = new Set(params.existingUsers.map((u) => u.uid));
+  const existingEmails = new Set(
+    params.existingUsers.map((u) => u.email.trim().toLowerCase()).filter(Boolean)
+  );
+
+  let importedUsers = 0;
+  let skippedExisting = 0;
+  let skippedProtected = 0;
+
+  for (const uDoc of sourceUserSnap.docs) {
+    const raw = uDoc.data() as Record<string, any>;
+    const mapped = mapRawUserToVaultProfile(uDoc.id, raw, knownBranches);
+    const targetUid = String(raw.uid || uDoc.id).trim();
+    const targetEmail = mapped.email.trim().toLowerCase();
+
+    if (!targetEmail || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      skippedExisting++;
+      continue;
+    }
+
+    if (existingUids.has(targetUid) || existingEmails.has(targetEmail)) {
+      skippedExisting++;
+      continue;
+    }
+
+    const rawRoleStr = String(raw.role || '').trim();
+    const isSourceSuperAdmin =
+      mapped.role === 'SUPER_ADMIN' || targetEmail === SYSTEM_OWNER_EMAIL;
+
+    if (!actorIsOwner && isSourceSuperAdmin) {
+      skippedProtected++;
+      continue;
+    }
+
+    // Preserve explicit Vault roles if recognized; otherwise apply chosen defaultRole
+    const recognizedVaultRoles = new Set(['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN']);
+    const assignedRole: VaultRole =
+      targetEmail === SYSTEM_OWNER_EMAIL
+        ? 'SUPER_ADMIN'
+        : recognizedVaultRoles.has(rawRoleStr.toUpperCase())
+        ? mapped.role
+        : params.defaultRole;
+
+    const resolvedBranchCode = mapped.branchCode || normalizeBranchCode(params.defaultBranchCode);
+    const resolvedBranchName =
+      mapped.branchName ||
+      knownBranches.find((b) => b.branchCode === resolvedBranchCode)?.name ||
+      params.defaultBranchName ||
+      resolvedBranchCode;
+
+    const payload = sanitizeFirestoreData({
+      uid: targetUid,
+      id: targetUid,
+      email: targetEmail,
+      fullName: mapped.fullName,
+      name: mapped.fullName,
+      employeeId: mapped.employeeId,
+      employeeNumber: mapped.employeeId,
+      role: assignedRole,
+      branchCode: resolvedBranchCode || '',
+      branchName: resolvedBranchName || '',
+      branch: resolvedBranchName || '',
+      active: mapped.active,
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso,
+      updatedAt: nowIso,
+    });
+
+    await setDoc(doc(db, 'users', targetUid), payload, { merge: true });
+    existingUids.add(targetUid);
+    existingEmails.add(targetEmail);
+    importedUsers++;
+  }
+
+  if (importedUsers > 0 || importedBranches > 0) {
+    await appendVaultAuditLog({
+      branchCode: params.defaultBranchCode || 'SYSTEM',
+      date: getTodayDateStr(),
+      action: 'USERS_SYNCED_FROM_DB',
+      actor: params.actor,
+      targetType: 'database',
+      targetId: sourceDbId,
+      summary: `Synced ${importedUsers} user(s) and ${importedBranches} branch(es) from "${sourceDbId}" database into ${firebaseConfig.firestoreDatabaseId}`,
+    });
+  }
+
+  showIslandSuccess(
+    `Synced ${importedUsers} user(s)${importedBranches > 0 ? ` and ${importedBranches} branch(es)` : ''} from "${sourceDbId}".`,
+    'Database Sync Complete'
+  );
+
+  return {
+    sourceDatabaseId: sourceDbId,
+    importedUsers,
+    skippedExisting,
+    skippedProtected,
+    importedBranches,
+  };
 }
 
 export async function adminUpdateVaultUser(params: {

@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -24,6 +25,7 @@ import {
   appendVaultAuditLog,
   fetchBranchesOnce,
   formatFirebaseActionError,
+  makePreProvisionedUserDocId,
   mapRawUserToVaultProfile,
   normalizeBranchCode,
 } from '../services/vaultService';
@@ -165,20 +167,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return mapped;
     }
 
-    // Check if an existing database user record exists under a legacy document ID (verified email only)
+    // Check if an existing or pre-provisioned database user record exists (verified email only)
     if (emailLower && user.emailVerified) {
-      let emailMatches;
+      let legacyDoc: { id: string; data: () => Record<string, any> } | null = null;
+
       try {
-        emailMatches = await getDocs(
-          query(collection(db, 'users'), where('email', '==', emailLower), limit(1))
-        );
+        const preRef = doc(db, 'users', makePreProvisionedUserDocId(emailLower));
+        const preSnap = await getDoc(preRef);
+        if (preSnap.exists()) {
+          legacyDoc = { id: preSnap.id, data: () => preSnap.data() as Record<string, any> };
+        }
       } catch {
-        emailMatches = null;
+        // fallback to email query below
       }
 
-      if (emailMatches && !emailMatches.empty) {
-        const legacyDoc = emailMatches.docs[0];
-        const legacyRaw = legacyDoc.data() as Record<string, any>;
+      if (!legacyDoc) {
+        try {
+          const emailMatches = await getDocs(
+            query(collection(db, 'users'), where('email', '==', emailLower), limit(1))
+          );
+          if (!emailMatches.empty) {
+            const first = emailMatches.docs[0];
+            legacyDoc = { id: first.id, data: () => first.data() as Record<string, any> };
+          }
+        } catch {
+          legacyDoc = null;
+        }
+      }
+
+      if (legacyDoc) {
+        const legacyRaw = legacyDoc.data();
         const mapped = mapRawUserToVaultProfile(user.uid, { ...legacyRaw, uid: user.uid }, branches);
         const nowIso = new Date().toISOString();
 
@@ -204,14 +222,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         try {
-          await setDoc(userRef, syncPayload, { merge: true });
+          await setDoc(userRef, syncPayload);
+          if (legacyDoc.id.startsWith('pre_')) {
+            await deleteDoc(doc(db, 'users', legacyDoc.id)).catch(() => {});
+          }
           return mapped;
         } catch {
           throw new Error(
-            'Your staff profile exists under an older record ID. Ask an Admin or Super Admin to link or re-provision your account under Branch & Users.'
+            'Your staff profile exists under a pre-provisioned or legacy record. Ask an Admin or Super Admin to link your Firebase Auth UID or sync your account under Branch & Users.'
           );
         }
       }
+    }
+
+    if (emailLower && !user.emailVerified) {
+      throw new Error(
+        'No linked profile found for this unverified Email/Password session. Sign in with "Continue with Google", or ask an Admin to sync your account from the project database or link it using your Auth UID/password.'
+      );
     }
 
     // Bootstrap designated System Owner (Super Admin) on initial verified sign-in

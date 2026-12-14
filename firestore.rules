@@ -113,6 +113,10 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date))).data.status == 'CLOSED';
     }
 
+    function preProvisionedUserDocId(emailLower) {
+      return 'pre_' + emailLower.replace('[^a-z0-9]', '_');
+    }
+
     // ---------------- Validation Blueprints ----------------
 
     function isValidUserPayload(data) {
@@ -351,7 +355,23 @@ service cloud.firestore {
         && isValidUserPayload(incoming())
         && (
           isSuperAdmin() ||
-          (isVaultAdmin() && !isProtectedSuperAdminTarget(incoming()))
+          (isVaultAdmin() && !isProtectedSuperAdminTarget(incoming())) ||
+          (
+            request.auth.uid == userId
+            && ('email' in request.auth.token)
+            && request.auth.token.email != null
+            && request.auth.token.get('email_verified', false) == true
+            && request.auth.token.email.lower().size() <= 120
+            && incoming().email == request.auth.token.email.lower()
+            && incoming().get('uid', request.auth.uid) == request.auth.uid
+            && incoming().get('active', true) == true
+            && !isProtectedSuperAdminTarget(incoming())
+            && exists(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower())))
+            && get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.email == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('active', true) != false
+            && incoming().role == get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.role
+            && incoming().get('branchCode', '') == get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('branchCode', '')
+          )
         );
 
       allow update: if isSignedIn()
@@ -394,9 +414,18 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if userId != request.auth.uid && (
+      allow delete: if isSignedIn() && userId != request.auth.uid && (
         isSuperAdmin() ||
-        (isVaultAdmin() && !isProtectedSuperAdminTarget(existing()))
+        (isVaultAdmin() && !isProtectedSuperAdminTarget(existing())) ||
+        (
+          ('email' in request.auth.token)
+          && request.auth.token.email != null
+          && request.auth.token.get('email_verified', false) == true
+          && request.auth.token.email.lower().size() <= 120
+          && userId == preProvisionedUserDocId(request.auth.token.email.lower())
+          && existing().email == request.auth.token.email.lower()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        )
       );
     }
 

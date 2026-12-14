@@ -42,6 +42,29 @@ function createFirestoreInstance(): Firestore {
   }
 }
 
+export function getProjectFirestore(databaseId: string): Firestore {
+  const cleanId = databaseId.trim() || '(default)';
+  if (cleanId === firebaseConfig.firestoreDatabaseId) {
+    return db;
+  }
+  const settings: FirestoreSettings & { useFetchStreams?: boolean } =
+    typeof window !== 'undefined'
+      ? {
+          experimentalForceLongPolling: true,
+          useFetchStreams: false,
+          ignoreUndefinedProperties: true,
+        }
+      : {
+          ignoreUndefinedProperties: true,
+        };
+
+  try {
+    return initializeFirestore(app, settings, cleanId);
+  } catch {
+    return getFirestore(app, cleanId);
+  }
+}
+
 // Initialize Firestore per skill specification (CRITICAL: passing databaseId)
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
