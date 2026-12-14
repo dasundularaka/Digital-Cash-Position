@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "digital-cash-position-ai",
     "rules": "firestore.rules"
   },
   "functions": [
