@@ -78,7 +78,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
             <button
               type="button"
@@ -175,13 +175,14 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
               key={book.bookType}
               className="print-avoid-break border border-slate-400 rounded-md overflow-hidden"
             >
-              <div className="px-3 py-2 bg-slate-100 border-b border-slate-400 flex items-center justify-between text-xs font-bold">
-                <span>{book.label}</span>
-                <span className="font-mono tabular-nums">
+              <div className="px-3 py-2 bg-slate-100 border-b border-slate-400 flex items-center justify-between gap-2 text-xs font-bold">
+                <span className="truncate">{book.label}</span>
+                <span className="font-mono tabular-nums shrink-0">
                   Physical: {formatLkr(book.physicalTotalLkr)}
                 </span>
               </div>
-              <table className="w-full text-[10px] border-collapse">
+              <div className="overflow-x-auto">
+                <table className="w-full text-[10px] border-collapse">
                 <thead>
                   <tr className="border-b border-slate-300 bg-slate-50 text-slate-700">
                     <th className="py-1.5 px-2 text-left">Denom</th>
@@ -262,6 +263,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                   </tr>
                 </tfoot>
               </table>
+              </div>
             </div>
           ))}
         </div>

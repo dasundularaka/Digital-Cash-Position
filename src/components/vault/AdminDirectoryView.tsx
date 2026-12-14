@@ -187,7 +187,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             <button
               type="button"
@@ -389,10 +389,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
 
       {/* Add User Modal */}
       {showAddUser && (
-        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleCreateUser}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Provision New Staff Account
@@ -497,10 +497,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
 
       {/* Edit User Modal */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSaveUserEdit}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Edit Staff Assignment — {editingUser.fullName}
@@ -601,10 +601,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
 
       {/* Add / Edit Branch Modal */}
       {showBranchForm && (
-        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSaveBranch}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               {editingBranchId ? 'Edit Bank Branch' : 'Add Bank Branch'}

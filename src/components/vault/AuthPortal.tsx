@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  Landmark,
   Loader2,
   Lock,
   Mail,
@@ -12,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { VaultAppIcon } from './VaultAppIcon';
 
 export const AuthPortal: React.FC = () => {
   const { loginWithEmail, loginWithGoogle, authError, clearAuthError } = useAuth();
@@ -53,13 +53,11 @@ export const AuthPortal: React.FC = () => {
   const displayError = localError || authError;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Minimal Modern Auth Header */}
-      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 flex items-center justify-between gap-4">
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
-            <Landmark className="w-4.5 h-4.5" />
-          </div>
+          <VaultAppIcon className="w-9 h-9 rounded-xl shadow-xs shrink-0" />
           <div className="min-w-0">
             <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate font-display">
               Digital Cash Position

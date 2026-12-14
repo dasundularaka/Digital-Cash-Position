@@ -24,7 +24,7 @@ function VaultAppContent() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 sm:p-6">
         <div className="flex flex-col items-center gap-3 text-center">
           <Loader2 className="w-7 h-7 animate-spin text-teal-600" />
           <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">

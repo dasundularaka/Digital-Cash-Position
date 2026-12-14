@@ -205,7 +205,7 @@ service cloud.firestore {
         && data.category is string && data.category.size() > 0 && data.category.size() <= 80
         && data.referenceNo is string && data.referenceNo.size() > 0 && data.referenceNo.size() <= 64
         && data.counterparty is string && data.counterparty.size() > 0 && data.counterparty.size() <= 120
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
+        && (!('remarks' in data) || data.remarks == null || (data.remarks is string && data.remarks.size() <= 500))
         && data.denominations is map && data.denominations.size() <= 16
         && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount > 0
         && data.status in ['PENDING', 'RECOMMENDED', 'APPROVED', 'REJECTED']

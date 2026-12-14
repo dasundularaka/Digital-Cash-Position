@@ -1,39 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <style>
-    @keyframes favHourSweep {
-      0% { transform: rotate(0deg); }
-      100% { transform: rotate(360deg); }
-    }
-    @keyframes favMinuteSweep {
-      0% { transform: rotate(0deg); }
-      100% { transform: rotate(360deg); }
-    }
-    .fav-hour {
-      transform-origin: 32px 32px;
-      animation: favHourSweep 24s linear infinite;
-    }
-    .fav-min {
-      transform-origin: 32px 32px;
-      animation: favMinuteSweep 2s linear infinite;
-    }
-  </style>
+  <defs>
+    <linearGradient id="vaultBg" x1="8" y1="6" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="55%" stop-color="#1e1b4b" />
+      <stop offset="100%" stop-color="#0f766e" />
+    </linearGradient>
+    <linearGradient id="vaultRing" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
 
-  <!-- Crisp white circular badge with subtle border ensuring 100% contrast on dark and light browser tabs -->
-  <circle cx="32" cy="32" r="30.5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5" />
+  <!-- Institutional Vault Frame -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#vaultBg)" />
+  <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.5" />
 
-  <!-- Outer Circular Ring (Exact thickness and proportions matching user loading clock) -->
-  <circle cx="32" cy="32" r="22.5" stroke="#000000" stroke-width="6.5" fill="none" />
+  <!-- Outer Precision Vault Door Dial -->
+  <circle cx="32" cy="32" r="19" fill="none" stroke="url(#vaultRing)" stroke-width="3.25" />
 
-  <!-- Center Pivot Junction -->
-  <circle cx="32" cy="32" r="3.25" fill="#000000" />
+  <!-- Vault Locking Bolts (Top, Right, Bottom, Left) -->
+  <line x1="32" y1="9.5" x2="32" y2="15" stroke="#5eead4" stroke-width="3" stroke-linecap="round" />
+  <line x1="54.5" y1="32" x2="49" y2="32" stroke="#5eead4" stroke-width="3" stroke-linecap="round" />
+  <line x1="32" y1="54.5" x2="32" y2="49" stroke="#5eead4" stroke-width="3" stroke-linecap="round" />
+  <line x1="9.5" y1="32" x2="15" y2="32" stroke="#5eead4" stroke-width="3" stroke-linecap="round" />
 
-  <!-- Hour Hand (Starts at 135 deg / 4:30 position, progresses smoothly) -->
-  <g class="fav-hour">
-    <line x1="32" y1="32" x2="32" y2="19.5" stroke="#000000" stroke-width="6.5" stroke-linecap="round" transform="rotate(135 32 32)" />
-  </g>
-
-  <!-- Minute Hand (Sweeping smoothly 360 deg every 2 seconds matching transition cycle) -->
-  <g class="fav-min">
-    <line x1="32" y1="32" x2="32" y2="14.5" stroke="#000000" stroke-width="6.5" stroke-linecap="round" />
-  </g>
+  <!-- Inner Cash Position Ledger Stack (3 Balanced Bars + Check Hub) -->
+  <rect x="22" y="23.5" width="20" height="3.6" rx="1.8" fill="#ffffff" />
+  <rect x="22" y="30.2" width="14" height="3.6" rx="1.8" fill="#99f6e4" />
+  <rect x="22" y="36.9" width="20" height="3.6" rx="1.8" fill="#ffffff" />
+  <circle cx="40.5" cy="32" r="2.6" fill="#2dd4bf" />
 </svg>

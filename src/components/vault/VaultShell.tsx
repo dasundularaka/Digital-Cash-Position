@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Calculator,
+  Check,
   CheckSquare,
   Eye,
   History,
-  Landmark,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -20,6 +20,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { VaultAppIcon } from './VaultAppIcon';
 import {
   DailyBalanceRecord,
   FourBookCounts,
@@ -72,6 +73,14 @@ const TAB_LABELS: Record<VaultTab, string> = {
   admin: 'Branch & User Admin',
 };
 
+const ROLE_CAPABILITIES: Record<VaultRole, string> = {
+  SUPER_ADMIN: 'System owner with full access across all controls',
+  USER: 'Submit cash movements & daily physical counts',
+  SUPERVISOR: 'Recommend pending movements & EOD counts',
+  MANAGER: 'Approve movements & lock the EOD register',
+  ADMIN: 'Manage branch directory & staff role assignments',
+};
+
 export const VaultShell: React.FC = () => {
   const {
     currentUser,
@@ -89,6 +98,8 @@ export const VaultShell: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<VaultTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [viewAsOpen, setViewAsOpen] = useState(false);
+  const viewAsRef = useRef<HTMLDivElement | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr);
   const [branches, setBranches] = useState<VaultBranch[]>([]);
   const [branchesLoaded, setBranchesLoaded] = useState(false);
@@ -144,6 +155,27 @@ export const VaultShell: React.FC = () => {
       setActiveTab('overview');
     }
   }, [activeTab, isAdmin]);
+
+  // Close top-right View-As popup on outside click or Escape key
+  useEffect(() => {
+    if (!viewAsOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (viewAsRef.current && !viewAsRef.current.contains(event.target as Node)) {
+        setViewAsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setViewAsOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [viewAsOpen]);
 
   // Subscribe to real Branches directory
   useEffect(() => {
@@ -292,9 +324,7 @@ export const VaultShell: React.FC = () => {
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
       <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-            <Landmark className="w-4 h-4" />
-          </div>
+          <VaultAppIcon className="w-8 h-8 rounded-lg shrink-0 shadow-xs" />
           <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate font-display">
             Digital Cash Position
           </span>
@@ -302,7 +332,7 @@ export const VaultShell: React.FC = () => {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          className="lg:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           aria-label="Close menu"
         >
           <X className="w-4 h-4" />
@@ -391,15 +421,15 @@ export const VaultShell: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
       {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+      <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-dvh">
         {sidebarContent}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
+        <div className="no-print fixed inset-0 z-50 lg:hidden flex h-dvh">
           <div
             className="fixed inset-0 bg-black/50"
             onClick={() => setMobileMenuOpen(false)}
@@ -410,67 +440,182 @@ export const VaultShell: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Top Bar */}
-        <header className="no-print sticky top-0 z-30 min-h-14 py-2 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+        {/* Responsive Top Bar with Top-Right Eye Icon View-As Control */}
+        <header className="no-print sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+          <div className="h-14 px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                aria-label="Open navigation menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
 
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              {activeBranchCode && (
-                <>
-                  <span className="hidden sm:inline font-mono font-semibold text-slate-500 dark:text-slate-400">
-                    {activeBranchCode}
-                  </span>
-                  <span className="hidden sm:inline text-slate-400">/</span>
-                </>
-              )}
-              <span className="font-bold text-slate-900 dark:text-white truncate">
-                {TAB_LABELS[activeTab]}
-              </span>
+              <div className="flex items-center gap-2 text-xs min-w-0">
+                {activeBranchCode && (
+                  <>
+                    <span className="hidden sm:inline font-mono font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                      {activeBranchCode}
+                    </span>
+                    <span className="hidden sm:inline text-slate-400 shrink-0">/</span>
+                  </>
+                )}
+                <span className="font-bold text-slate-900 dark:text-white truncate">
+                  {TAB_LABELS[activeTab]}
+                </span>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-            {!isOnline && (
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
-                <WifiOff className="w-3 h-3" />
-                <span className="hidden sm:inline">Offline</span>
-              </span>
-            )}
-
-            {/* Super Admin View-As Role Switcher (client-only; DB role stays SUPER_ADMIN) */}
-            {isSuperAdmin && (
-              <div className="flex items-center gap-1.5">
-                <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 hidden sm:block shrink-0" />
-                <select
-                  aria-label="View as role"
-                  value={effectiveRole || 'SUPER_ADMIN'}
-                  onChange={(e) => setViewAsRole(e.target.value as VaultRole)}
-                  className="h-9 px-2 text-xs font-semibold rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200 cursor-pointer"
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
+              {!isOnline && (
+                <span
+                  title="Offline"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold"
                 >
-                  {VAULT_ROLES_ORDER.map((r) => (
-                    <option key={r} value={r}>
-                      View as: {getRoleLabel(r)}
-                      {r === 'SUPER_ADMIN' ? ' (Owner)' : ''}
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Offline</span>
+                </span>
+              )}
+
+              {hasMultiBranchAccess && branches.length > 0 && (
+                <select
+                  aria-label="Switch branch view"
+                  value={activeBranchCode}
+                  onChange={(e) => setAdminBranchCode(e.target.value)}
+                  className="hidden md:block h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[220px]"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.branchCode}>
+                      {b.branchCode} — {b.name}
                     </option>
                   ))}
                 </select>
-              </div>
-            )}
+              )}
 
+              <input
+                type="date"
+                aria-label="Business date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value || getTodayDateStr())}
+                className="hidden md:block h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 shrink-0"
+              />
+
+              {/* Super Admin View-As: Top-Right Eye Icon Button + Popup Panel */}
+              {isSuperAdmin && (
+                <div ref={viewAsRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setViewAsOpen((prev) => !prev)}
+                    aria-label={
+                      viewAsRole
+                        ? `View as ${getRoleLabel(viewAsRole)} (click to change)`
+                        : 'View workspace as another role'
+                    }
+                    aria-expanded={viewAsOpen}
+                    aria-haspopup="dialog"
+                    title={
+                      viewAsRole
+                        ? `Viewing as ${getRoleLabel(viewAsRole)}`
+                        : 'View workspace as another role'
+                    }
+                    className={`w-10 h-10 rounded-lg border flex items-center justify-center transition cursor-pointer ${
+                      viewAsRole || viewAsOpen
+                        ? 'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Eye className="w-4.5 h-4.5" />
+                  </button>
+
+                  {viewAsOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Switch View-As role"
+                      className="absolute right-0 top-full mt-2 z-50 w-[min(20rem,calc(100vw-1.5rem))] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden animate-scale-in origin-top-right"
+                    >
+                      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          View Workspace As
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {userProfile.fullName} · Database role: Super Admin (Owner)
+                        </div>
+                      </div>
+
+                      <div className="p-2 space-y-1">
+                        {VAULT_ROLES_ORDER.map((r) => {
+                          const isSelected = (effectiveRole || 'SUPER_ADMIN') === r;
+                          return (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => {
+                                setViewAsRole(r);
+                                setViewAsOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between gap-3 transition cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200'
+                                  : 'hover:bg-slate-100 dark:hover:bg-slate-800/80 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold flex items-center gap-1.5">
+                                  <span>{getRoleLabel(r)}</span>
+                                  {r === 'SUPER_ADMIN' && (
+                                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                      (Owner)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                  {ROLE_CAPABILITIES[r]}
+                                </div>
+                              </div>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Switches UI permissions without changing your database role. All actions
+                          are recorded in the audit trail.
+                        </p>
+                        {viewAsRole && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewAsRole('SUPER_ADMIN');
+                              setViewAsOpen(false);
+                            }}
+                            className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Reset to Super Admin</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile / Small-Tablet Context Strip (keeps Eye icon fixed at top-right corner) */}
+          <div className="md:hidden border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-2 bg-slate-50/70 dark:bg-slate-950/40">
             {hasMultiBranchAccess && branches.length > 0 && (
               <select
                 aria-label="Switch branch view"
                 value={activeBranchCode}
                 onChange={(e) => setAdminBranchCode(e.target.value)}
-                className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[135px] sm:max-w-[220px]"
+                className="flex-1 min-w-0 h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 {branches.map((b) => (
                   <option key={b.id} value={b.branchCode}>
@@ -485,12 +630,12 @@ export const VaultShell: React.FC = () => {
               aria-label="Business date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value || getTodayDateStr())}
-              className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 shrink-0"
+              className="h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 shrink-0 ml-auto"
             />
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-7xl w-full mx-auto space-y-4 sm:space-y-5 min-w-0">
           {isSuperAdmin && viewAsRole && (
             <div className="no-print px-4 py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900 dark:text-indigo-200">
               <div>
