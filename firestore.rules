@@ -402,7 +402,7 @@ service cloud.firestore {
         && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
         && (!('closedAt' in data) || data.closedAt == null || data.closedAt is timestamp)
         && (!('verificationHash' in data) || data.verificationHash == null || (data.verificationHash is string && data.verificationHash.size() <= 128))
-        && data.createdAt is timestamp
+        && isValidTimestampOrStrOrInt(data.createdAt)
         && data.updatedAt is timestamp;
     }
 
@@ -739,20 +739,28 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().branchCode == existing().branchCode
         && incoming().date == existing().date
-        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            'createdAt' in existing()
+            && incoming().createdAt == existing().createdAt
+          ) || (
+            (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
+            && incoming().createdAt == request.time
+          )
+        )
         && incoming().updatedAt == request.time
         && (
           (
             isUserForBranch(existing().branchCode)
             && (isSuperAdmin() || existing().status in ['OPEN', 'COUNT_SUBMITTED'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+              'branchName', 'status', 'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
               'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
               'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
               'varianceRemarks', 'countedByUid', 'countedByName', 'countedByEmployeeId',
               'countedAt', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId',
               'recommendedAt', 'checkerUid', 'checkerName', 'checkerEmployeeId',
-              'closedAt', 'verificationHash', 'updatedAt'
+              'closedAt', 'verificationHash', 'createdAt', 'updatedAt'
             ])
             && incoming().status in ['OPEN', 'COUNT_SUBMITTED']
             && (

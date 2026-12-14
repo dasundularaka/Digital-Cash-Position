@@ -816,12 +816,20 @@ export async function savePhysicalVaultCount(params: {
 
   const status = params.submitForSignoff ? 'COUNT_SUBMITTED' : 'OPEN';
 
+  const docRef = doc(db, 'daily_balances', balanceId);
+  const cleanRemarks = params.varianceRemarks.trim().slice(0, 500) || null;
+  if (params.submitForSignoff && varianceTotalLkr !== 0 && (!cleanRemarks || cleanRemarks.length < 3)) {
+    throw new Error('A non-zero variance requires a Variance Explanation (at least 3 characters) before submitting.');
+  }
+
   try {
-    const payload: Record<string, any> = {
-      id: balanceId,
-      branchCode: params.actor.branchCode.slice(0, 24),
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists() && existingSnap.data()?.status === 'CLOSED') {
+      throw new Error(`EOD Register for ${params.date} is already CLOSED and locked.`);
+    }
+
+    const mutableFields: Record<string, any> = {
       branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
-      date: params.date,
       status,
       openingBooks: normalizeFourBookCounts(params.openingBooks),
       approvedIssuedBooks: normalizeFourBookCounts(params.approvedIssuedBooks),
@@ -832,7 +840,7 @@ export async function savePhysicalVaultCount(params: {
       expectedClosingTotalLkr,
       physicalCountTotalLkr,
       varianceTotalLkr,
-      varianceRemarks: params.varianceRemarks.trim().slice(0, 500) || null,
+      varianceRemarks: cleanRemarks,
       countedByUid: params.actor.uid.slice(0, 128),
       countedByName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
       countedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
@@ -846,11 +854,23 @@ export async function savePhysicalVaultCount(params: {
       checkerEmployeeId: null,
       closedAt: null,
       verificationHash: null,
-      createdAt: params.existingRecord?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(doc(db, 'daily_balances', balanceId), payload);
+    if (existingSnap.exists()) {
+      if (!existingSnap.data()?.createdAt) {
+        mutableFields.createdAt = serverTimestamp();
+      }
+      await updateDoc(docRef, mutableFields);
+    } else {
+      await setDoc(docRef, {
+        id: balanceId,
+        branchCode: params.actor.branchCode.slice(0, 24),
+        date: params.date,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     await appendVaultAuditLog({
       branchCode: params.actor.branchCode,
