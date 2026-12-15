@@ -15,6 +15,7 @@ import {
   adminCreateVaultUser,
   adminUpdateVaultUser,
   isActorSuperAdmin,
+  normalizeBranchCode,
   ProjectDbSyncResult,
   saveVaultBranch,
   subscribeToVaultUsers,
@@ -71,6 +72,8 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   // Add/Edit Branch State
   const [showBranchForm, setShowBranchForm] = useState(false);
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
+  const [editingBranchPrevCode, setEditingBranchPrevCode] = useState<string>('');
+  const [editingBranchCreatedAt, setEditingBranchCreatedAt] = useState<string | undefined>(undefined);
   const [bCode, setBCode] = useState('');
   const [bName, setBName] = useState('');
   const [bAddress, setBAddress] = useState('');
@@ -80,6 +83,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   const [bParentBranchCode, setBParentBranchCode] = useState('');
   const [bActive, setBActive] = useState(true);
   const [savingBranch, setSavingBranch] = useState(false);
+  const [branchFormError, setBranchFormError] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToVaultUsers(branches, setUsers, setErrorMsg);
@@ -199,7 +203,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   const mainBranches = branches.filter((b) => !b.isExtension);
 
   const openAddBranchModal = () => {
+    setBranchFormError(null);
     setEditingBranchId(null);
+    setEditingBranchPrevCode('');
+    setEditingBranchCreatedAt(undefined);
     setBCode('');
     setBName('');
     setBAddress('');
@@ -212,7 +219,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   };
 
   const openEditBranchModal = (b: VaultBranch) => {
-    setEditingBranchId(b.id);
+    setBranchFormError(null);
+    setEditingBranchId(b.docId || b.id);
+    setEditingBranchPrevCode(b.branchCode);
+    setEditingBranchCreatedAt(b.createdAt);
     setBCode(b.branchCode);
     setBName(b.name);
     setBAddress(b.address || '');
@@ -232,29 +242,58 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     e.preventDefault();
     setSavingBranch(true);
     setErrorMsg(null);
+    setBranchFormError(null);
     try {
-      const cleanCode = bCode.trim();
-      if (bIsExtension && (!bParentBranchCode || bParentBranchCode === cleanCode)) {
+      const cleanCode = normalizeBranchCode(bCode).slice(0, 24);
+      if (!cleanCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanCode)) {
+        throw new Error('Enter a valid Branch Code (letters, numbers, hyphen, or underscore).');
+      }
+
+      const cleanName = bName.trim();
+      if (!cleanName) {
+        throw new Error('Branch Name is required.');
+      }
+
+      const duplicate = branches.find(
+        (b) =>
+          b.branchCode.toLowerCase() === cleanCode.toLowerCase() &&
+          (b.docId || b.id) !== editingBranchId
+      );
+      if (duplicate) {
+        throw new Error(
+          `Branch code "${cleanCode}" already exists (${duplicate.name}). Edit that branch instead.`
+        );
+      }
+
+      const cleanParent = bIsExtension ? normalizeBranchCode(bParentBranchCode).slice(0, 24) : '';
+      if (bIsExtension && (!cleanParent || cleanParent === cleanCode)) {
         throw new Error('Select a valid parent Main Branch for this extension branch.');
       }
+
       const cleanId =
         editingBranchId || `br_${cleanCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
       await saveVaultBranch({
         actor,
+        previousBranchCode: editingBranchId ? editingBranchPrevCode : undefined,
         branch: {
           id: cleanId,
+          docId: editingBranchId || undefined,
           branchCode: cleanCode,
-          name: bName,
+          name: cleanName,
           address: bAddress,
           email: bEmail,
           telephone: bPhone,
           active: bActive,
           isExtension: bIsExtension,
-          parentBranchCode: bIsExtension ? bParentBranchCode : null,
+          parentBranchCode: bIsExtension ? cleanParent : null,
+          createdAt: editingBranchCreatedAt,
         },
       });
       setShowBranchForm(false);
       setEditingBranchId(null);
+      setEditingBranchPrevCode('');
+      setEditingBranchCreatedAt(undefined);
+      setBranchFormError(null);
       setBCode('');
       setBName('');
       setBAddress('');
@@ -264,7 +303,9 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
       setBParentBranchCode('');
       setBActive(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Branch save failed.');
+      const msg = err instanceof Error ? err.message : 'Branch save failed.';
+      setBranchFormError(msg);
+      setErrorMsg(msg);
     } finally {
       setSavingBranch(false);
     }
@@ -1047,6 +1088,11 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               {editingBranchId ? 'Edit Bank Branch' : 'Add Bank Branch'}
             </h3>
+            {branchFormError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                {branchFormError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold mb-1">Branch Code</label>
@@ -1093,9 +1139,11 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               <div>
                 <label className="block text-xs font-semibold mb-1">Email</label>
                 <input
-                  type="email"
+                  type="text"
+                  inputMode="email"
                   value={bEmail}
                   onChange={(e) => setBEmail(e.target.value)}
+                  placeholder="branch@bank.lk"
                   className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -1107,14 +1155,15 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                   type="checkbox"
                   checked={bIsExtension}
                   disabled={branches.some(
-                    (ext) => ext.isExtension && ext.parentBranchCode === bCode.trim()
+                    (ext) => ext.isExtension && ext.parentBranchCode === normalizeBranchCode(bCode)
                   )}
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setBIsExtension(checked);
                     if (checked && !bParentBranchCode) {
+                      const normalizedCurrent = normalizeBranchCode(bCode);
                       const firstMain = mainBranches.find(
-                        (m) => m.branchCode !== bCode.trim()
+                        (m) => m.branchCode !== normalizedCurrent
                       );
                       setBParentBranchCode(firstMain?.branchCode || '');
                     }
@@ -1125,7 +1174,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               </label>
 
               {branches.some(
-                (ext) => ext.isExtension && ext.parentBranchCode === bCode.trim()
+                (ext) => ext.isExtension && ext.parentBranchCode === normalizeBranchCode(bCode)
               ) && (
                 <p className="text-[11px] text-amber-700 dark:text-amber-300">
                   This Main Branch maintains linked extension branches and cannot be converted into an extension branch.
@@ -1145,7 +1194,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                   >
                     <option value="">Select Main Branch...</option>
                     {mainBranches
-                      .filter((m) => m.branchCode !== bCode.trim())
+                      .filter((m) => m.branchCode !== normalizeBranchCode(bCode))
                       .map((m) => (
                         <option key={m.id} value={m.branchCode}>
                           {m.branchCode} — {m.name}
@@ -1169,7 +1218,10 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowBranchForm(false)}
+                onClick={() => {
+                  setBranchFormError(null);
+                  setShowBranchForm(false);
+                }}
                 className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Cancel

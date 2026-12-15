@@ -542,7 +542,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(branchId)
         && isValidBranchFields(incoming())
-        && incoming().id == existing().id
+        && incoming().id == branchId
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'id', 'name', 'branchCode', 'address', 'telephone', 'email',
           'notes', 'mapLink', 'active', 'isExtension', 'parentBranchCode',

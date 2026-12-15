@@ -42,6 +42,7 @@ export interface VaultUserProfile {
 
 export interface VaultBranch {
   id: string;
+  docId?: string;
   branchCode: string;
   name: string;
   address?: string;

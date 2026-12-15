@@ -381,7 +381,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             latestBranches = snap.docs.map((d) => {
               const data = d.data() as Record<string, any>;
               return {
-                id: String(data.id || d.id),
+                id: d.id,
+                docId: d.id,
                 branchCode: normalizeBranchCode(data.branchCode || d.id),
                 name: String(data.name || 'Unnamed Branch'),
                 active: data.active !== false,

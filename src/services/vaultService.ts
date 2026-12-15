@@ -239,7 +239,8 @@ export async function fetchBranchesOnce(): Promise<VaultBranch[]> {
         const data = d.data() as Record<string, any>;
         const isExtension = Boolean(data.isExtension && data.parentBranchCode);
         return {
-          id: String(data.id || d.id),
+          id: d.id,
+          docId: d.id,
           branchCode: normalizeBranchCode(data.branchCode || d.id),
           name: String(data.name || 'Unnamed Branch'),
           address: data.address ? String(data.address) : undefined,
@@ -249,6 +250,8 @@ export async function fetchBranchesOnce(): Promise<VaultBranch[]> {
           active: data.active !== false,
           isExtension,
           parentBranchCode: isExtension ? normalizeBranchCode(data.parentBranchCode) : null,
+          createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
         } as VaultBranch;
       })
       .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
@@ -270,7 +273,8 @@ export function subscribeToBranches(
           const data = d.data() as Record<string, any>;
           const isExtension = Boolean(data.isExtension && data.parentBranchCode);
           return {
-            id: String(data.id || d.id),
+            id: d.id,
+            docId: d.id,
             branchCode: normalizeBranchCode(data.branchCode || d.id),
             name: String(data.name || 'Unnamed Branch'),
             address: data.address ? String(data.address) : undefined,
@@ -280,6 +284,8 @@ export function subscribeToBranches(
             active: data.active !== false,
             isExtension,
             parentBranchCode: isExtension ? normalizeBranchCode(data.parentBranchCode) : null,
+            createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
           } as VaultBranch;
         })
         .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
@@ -1252,27 +1258,40 @@ export async function rejectExtensionBranchBalance(params: {
 export async function saveVaultBranch(params: {
   branch: VaultBranch;
   actor: VaultUserProfile;
+  previousBranchCode?: string;
 }): Promise<void> {
   const cleanCode = normalizeBranchCode(params.branch.branchCode).slice(0, 24);
-  const id = params.branch.id || `br_${cleanCode.toLowerCase()}`;
-  const path = `branches/${id}`;
-  const nowIso = new Date().toISOString();
+  if (!cleanCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanCode)) {
+    throw new Error('Branch Code is required (letters, numbers, hyphen, or underscore).');
+  }
+
+  const cleanName = params.branch.name.trim().slice(0, 120);
+  if (!cleanName) {
+    throw new Error('Branch Name is required.');
+  }
+
   const isExtension = Boolean(params.branch.isExtension);
   const cleanParent = isExtension
     ? normalizeBranchCode(params.branch.parentBranchCode).slice(0, 24)
     : '';
 
-  if (isExtension && (!cleanParent || cleanParent === cleanCode)) {
+  if (isExtension && (!cleanParent || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanParent) || cleanParent === cleanCode)) {
     throw new Error('Extension branches must be assigned to a different Main Branch.');
   }
+
+  const requestedId = (params.branch.docId || params.branch.id || '').trim();
+  const hasValidRequestedId = /^[a-zA-Z0-9_-]{1,128}$/.test(requestedId);
+  const id = hasValidRequestedId ? requestedId : `br_${cleanCode.toLowerCase()}`.slice(0, 128);
+  const path = `branches/${id}`;
+  const nowIso = new Date().toISOString();
 
   try {
     await setDoc(
       doc(db, 'branches', id),
       sanitizeFirestoreData({
-        id: id.slice(0, 128),
+        id,
         branchCode: cleanCode,
-        name: params.branch.name.trim().slice(0, 120),
+        name: cleanName,
         address: (params.branch.address?.trim() || '').slice(0, 240),
         telephone: (params.branch.telephone?.trim() || '').slice(0, 40),
         email: (params.branch.email?.trim() || '').slice(0, 160),
@@ -1285,11 +1304,22 @@ export async function saveVaultBranch(params: {
       { merge: true }
     );
 
+    if (requestedId && !hasValidRequestedId && requestedId !== id) {
+      await deleteDoc(doc(db, 'branches', requestedId)).catch(() => {});
+    }
+
+    const prevCode = params.previousBranchCode
+      ? normalizeBranchCode(params.previousBranchCode).slice(0, 24)
+      : '';
+    if (prevCode && prevCode !== cleanCode) {
+      await deleteDoc(doc(db, 'branch_links', prevCode)).catch(() => {});
+    }
+
     const linkRef = doc(db, 'branch_links', cleanCode);
     if (isExtension && cleanParent) {
       await setDoc(linkRef, {
         branchCode: cleanCode,
-        branchName: params.branch.name.trim().slice(0, 120),
+        branchName: cleanName,
         parentBranchCode: cleanParent,
         active: params.branch.active !== false,
         updatedAt: nowIso,
@@ -1306,8 +1336,8 @@ export async function saveVaultBranch(params: {
       targetType: 'branch',
       targetId: id,
       summary: isExtension
-        ? `Saved extension branch ${cleanCode} — ${params.branch.name.trim()} (assigned to Main Branch ${cleanParent})`
-        : `Saved main branch ${cleanCode} — ${params.branch.name.trim()}`,
+        ? `Saved extension branch ${cleanCode} — ${cleanName} (assigned to Main Branch ${cleanParent})`
+        : `Saved main branch ${cleanCode} — ${cleanName}`,
     });
 
     showIslandSuccess(
@@ -1319,7 +1349,8 @@ export async function saveVaultBranch(params: {
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not save branch.', 'Save Branch');
     showIslandError(msg, 'Branch Save Failed');
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.error(`Firestore Error on ${path}:`, error);
+    throw new Error(msg);
   }
 }
 
