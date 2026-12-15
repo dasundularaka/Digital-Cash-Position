@@ -76,6 +76,9 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   const [bAddress, setBAddress] = useState('');
   const [bEmail, setBEmail] = useState('');
   const [bPhone, setBPhone] = useState('');
+  const [bIsExtension, setBIsExtension] = useState(false);
+  const [bParentBranchCode, setBParentBranchCode] = useState('');
+  const [bActive, setBActive] = useState(true);
   const [savingBranch, setSavingBranch] = useState(false);
 
   useEffect(() => {
@@ -193,6 +196,8 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     }
   };
 
+  const mainBranches = branches.filter((b) => !b.isExtension);
+
   const openAddBranchModal = () => {
     setEditingBranchId(null);
     setBCode('');
@@ -200,6 +205,9 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     setBAddress('');
     setBEmail('');
     setBPhone('');
+    setBIsExtension(false);
+    setBParentBranchCode(mainBranches[0]?.branchCode || '');
+    setBActive(true);
     setShowBranchForm(true);
   };
 
@@ -210,6 +218,13 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     setBAddress(b.address || '');
     setBEmail(b.email || '');
     setBPhone(b.telephone || '');
+    setBIsExtension(Boolean(b.isExtension));
+    setBParentBranchCode(
+      b.parentBranchCode ||
+        mainBranches.find((m) => m.branchCode !== b.branchCode)?.branchCode ||
+        ''
+    );
+    setBActive(b.active !== false);
     setShowBranchForm(true);
   };
 
@@ -218,18 +233,24 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     setSavingBranch(true);
     setErrorMsg(null);
     try {
+      const cleanCode = bCode.trim();
+      if (bIsExtension && (!bParentBranchCode || bParentBranchCode === cleanCode)) {
+        throw new Error('Select a valid parent Main Branch for this extension branch.');
+      }
       const cleanId =
-        editingBranchId || `br_${bCode.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+        editingBranchId || `br_${cleanCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
       await saveVaultBranch({
         actor,
         branch: {
           id: cleanId,
-          branchCode: bCode,
+          branchCode: cleanCode,
           name: bName,
           address: bAddress,
           email: bEmail,
           telephone: bPhone,
-          active: true,
+          active: bActive,
+          isExtension: bIsExtension,
+          parentBranchCode: bIsExtension ? bParentBranchCode : null,
         },
       });
       setShowBranchForm(false);
@@ -239,6 +260,9 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
       setBAddress('');
       setBEmail('');
       setBPhone('');
+      setBIsExtension(false);
+      setBParentBranchCode('');
+      setBActive(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Branch save failed.');
     } finally {
@@ -520,38 +544,73 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               No bank branches found in the database yet. Click Add Branch to register one.
             </div>
           )}
-          {branches.map((b) => (
-            <div
-              key={b.id}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400">
-                  {b.branchCode}
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                    {b.active !== false ? 'Active' : 'Inactive'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openEditBranchModal(b)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                    <span>Edit</span>
-                  </button>
+          {branches.map((b) => {
+            const parentBranch = b.isExtension
+              ? branches.find((m) => m.branchCode === b.parentBranchCode)
+              : null;
+            const childExtensions = !b.isExtension
+              ? branches.filter((ext) => ext.isExtension && ext.parentBranchCode === b.branchCode)
+              : [];
+
+            return (
+              <div
+                key={b.id}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400">
+                      {b.branchCode}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {b.isExtension ? '· Extension Branch' : '· Main Branch'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        b.active !== false
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {b.active !== false ? 'Active' : 'Inactive'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openEditBranchModal(b)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                  </div>
                 </div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">{b.name}</div>
+                {b.isExtension && b.parentBranchCode && (
+                  <div className="text-xs font-medium text-indigo-700 dark:text-indigo-400">
+                    Maintained by Main Branch:{' '}
+                    <span className="font-mono font-bold">{b.parentBranchCode}</span>
+                    {parentBranch ? ` · ${parentBranch.name}` : ''}
+                  </div>
+                )}
+                {!b.isExtension && childExtensions.length > 0 && (
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    Extensions ({childExtensions.length}):{' '}
+                    <span className="font-mono">
+                      {childExtensions.map((ext) => `${ext.branchCode} (${ext.name})`).join(', ')}
+                    </span>
+                  </div>
+                )}
+                {b.address && <div className="text-xs text-slate-500">{b.address}</div>}
+                {(b.telephone || b.email) && (
+                  <div className="text-[11px] text-slate-500 pt-1">
+                    {b.telephone} {b.telephone && b.email ? '·' : ''} {b.email}
+                  </div>
+                )}
               </div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white">{b.name}</div>
-              {b.address && <div className="text-xs text-slate-500">{b.address}</div>}
-              {(b.telephone || b.email) && (
-                <div className="text-[11px] text-slate-500 pt-1">
-                  {b.telephone} {b.telephone && b.email ? '·' : ''} {b.email}
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -1041,6 +1100,72 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                 />
               </div>
             </div>
+
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-3">
+              <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bIsExtension}
+                  disabled={branches.some(
+                    (ext) => ext.isExtension && ext.parentBranchCode === bCode.trim()
+                  )}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setBIsExtension(checked);
+                    if (checked && !bParentBranchCode) {
+                      const firstMain = mainBranches.find(
+                        (m) => m.branchCode !== bCode.trim()
+                      );
+                      setBParentBranchCode(firstMain?.branchCode || '');
+                    }
+                  }}
+                  className="w-4 h-4 accent-teal-600"
+                />
+                <span>Extension Branch (maintained by a Main Branch)</span>
+              </label>
+
+              {branches.some(
+                (ext) => ext.isExtension && ext.parentBranchCode === bCode.trim()
+              ) && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  This Main Branch maintains linked extension branches and cannot be converted into an extension branch.
+                </p>
+              )}
+
+              {bIsExtension && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    Assigned Main Branch
+                  </label>
+                  <select
+                    required={bIsExtension}
+                    value={bParentBranchCode}
+                    onChange={(e) => setBParentBranchCode(e.target.value)}
+                    className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="">Select Main Branch...</option>
+                    {mainBranches
+                      .filter((m) => m.branchCode !== bCode.trim())
+                      .map((m) => (
+                        <option key={m.id} value={m.branchCode}>
+                          {m.branchCode} — {m.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bActive}
+                  onChange={(e) => setBActive(e.target.checked)}
+                  className="w-4 h-4 accent-teal-600"
+                />
+                <span>Branch Active</span>
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1052,7 +1177,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               <button
                 type="submit"
                 disabled={savingBranch}
-                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {savingBranch ? 'Saving...' : 'Save Branch'}
               </button>

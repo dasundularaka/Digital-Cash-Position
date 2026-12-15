@@ -22,6 +22,7 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { VaultAppIcon } from './VaultAppIcon';
 import {
   DailyBalanceRecord,
+  ExtensionBranchBalance,
   FourBookCounts,
   VaultBranch,
   VaultMovement,
@@ -32,6 +33,8 @@ import {
   subscribeToBranchMovements,
   subscribeToBranches,
   subscribeToDailyBalance,
+  subscribeToExtensionBalance,
+  subscribeToExtensionBalancesForParent,
   subscribeToOpeningBalance,
 } from '../../services/vaultService';
 import {
@@ -99,10 +102,11 @@ export const VaultShell: React.FC = () => {
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr);
   const [branches, setBranches] = useState<VaultBranch[]>([]);
   const [branchesLoaded, setBranchesLoaded] = useState(false);
-  const [adminBranchCode, setAdminBranchCode] = useState<string>('');
+  const [selectedBranchCode, setSelectedBranchCode] = useState<string>('');
 
   const [movements, setMovements] = useState<VaultMovement[]>([]);
   const [dailyBalance, setDailyBalance] = useState<DailyBalanceRecord | null>(null);
+  const [extensionBalances, setExtensionBalances] = useState<ExtensionBranchBalance[]>([]);
   const [openingBooks, setOpeningBooks] = useState<FourBookCounts>(createEmptyFourBookCounts);
   const [openingSourceLabel, setOpeningSourceLabel] = useState<string>('Loading opening balance...');
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -110,32 +114,95 @@ export const VaultShell: React.FC = () => {
 
   const hasMultiBranchAccess = isSuperAdmin || isAdmin;
 
-  const activeBranchCode = useMemo(() => {
+  // Branches accessible to the signed-in user:
+  // - Admins / Super Admins see all branches
+  // - Main Branch staff (User/Supervisor/Manager) see their Main Branch + all active Extension Branches assigned to it
+  // - Direct Extension Branch staff see their assigned branch
+  const accessibleBranches = useMemo<VaultBranch[]>(() => {
     if (hasMultiBranchAccess) {
-      if (adminBranchCode && branches.some((b) => b.branchCode === adminBranchCode)) {
-        return adminBranchCode;
-      }
-      if (userProfile?.branchCode && branches.some((b) => b.branchCode === userProfile.branchCode)) {
-        return userProfile.branchCode;
-      }
-      return branches[0]?.branchCode || userProfile?.branchCode || '';
+      return branches;
     }
-    return userProfile?.branchCode || '';
-  }, [hasMultiBranchAccess, adminBranchCode, branches, userProfile?.branchCode]);
+    const homeCode = userProfile?.branchCode || '';
+    if (!homeCode) return [];
+
+    const homeBranch = branches.find((b) => b.branchCode === homeCode);
+    const homeEntry: VaultBranch = homeBranch || {
+      id: `br_${homeCode.toLowerCase()}`,
+      branchCode: homeCode,
+      name: userProfile?.branchName || homeCode,
+      active: true,
+      isExtension: false,
+      parentBranchCode: null,
+    };
+
+    if (homeEntry.isExtension) {
+      return [homeEntry];
+    }
+
+    const childExtensions = branches.filter(
+      (b) => b.isExtension && b.parentBranchCode === homeCode && b.active !== false
+    );
+    return [homeEntry, ...childExtensions];
+  }, [hasMultiBranchAccess, branches, userProfile?.branchCode, userProfile?.branchName]);
+
+  const activeBranchCode = useMemo(() => {
+    if (
+      selectedBranchCode &&
+      accessibleBranches.some((b) => b.branchCode === selectedBranchCode)
+    ) {
+      return selectedBranchCode;
+    }
+    if (
+      userProfile?.branchCode &&
+      accessibleBranches.some((b) => b.branchCode === userProfile.branchCode)
+    ) {
+      return userProfile.branchCode;
+    }
+    return accessibleBranches[0]?.branchCode || userProfile?.branchCode || '';
+  }, [selectedBranchCode, accessibleBranches, userProfile?.branchCode]);
+
+  const activeBranchObj = useMemo(
+    () =>
+      branches.find((b) => b.branchCode === activeBranchCode) ||
+      accessibleBranches.find((b) => b.branchCode === activeBranchCode) ||
+      null,
+    [branches, accessibleBranches, activeBranchCode]
+  );
+
+  const isCurrentBranchExtension = Boolean(
+    activeBranchObj?.isExtension && activeBranchObj?.parentBranchCode
+  );
+
+  const parentMainBranch = useMemo(
+    () =>
+      isCurrentBranchExtension
+        ? branches.find((b) => b.branchCode === activeBranchObj?.parentBranchCode) || null
+        : null,
+    [isCurrentBranchExtension, branches, activeBranchObj?.parentBranchCode]
+  );
+
+  const linkedExtensions = useMemo(
+    () =>
+      !isCurrentBranchExtension && activeBranchCode
+        ? branches.filter(
+            (b) => b.isExtension && b.parentBranchCode === activeBranchCode && b.active !== false
+          )
+        : [],
+    [isCurrentBranchExtension, activeBranchCode, branches]
+  );
 
   const activeBranchName = useMemo(() => {
     if (!activeBranchCode) return 'Unassigned Branch';
-    const found = branches.find((b) => b.branchCode === activeBranchCode);
-    if (found) return found.name;
+    if (activeBranchObj) return activeBranchObj.name;
     if (activeBranchCode === userProfile?.branchCode && userProfile?.branchName) {
       return userProfile.branchName;
     }
     return activeBranchCode;
-  }, [branches, activeBranchCode, userProfile]);
+  }, [activeBranchCode, activeBranchObj, userProfile]);
 
   const effectiveActor = useMemo(() => {
     if (!actingProfile) return null;
-    if (hasMultiBranchAccess && activeBranchCode) {
+    if (activeBranchCode) {
       return {
         ...actingProfile,
         branchCode: activeBranchCode,
@@ -143,7 +210,7 @@ export const VaultShell: React.FC = () => {
       };
     }
     return actingProfile;
-  }, [actingProfile, hasMultiBranchAccess, activeBranchCode, activeBranchName]);
+  }, [actingProfile, activeBranchCode, activeBranchName]);
 
   // If Super Admin views as a non-Admin role while currently on the Admin tab, switch cleanly back to overview
   useEffect(() => {
@@ -200,7 +267,7 @@ export const VaultShell: React.FC = () => {
     void refreshOpening();
   }, [refreshOpening, openingNonce, dailyBalance?.status]);
 
-  // Real-time listeners for movements, daily balance, and opening stock scoped strictly by branchCode + date
+  // Real-time listeners for movements, daily balance, opening stock, and extension balances
   useEffect(() => {
     if (!branchesLoaded && hasMultiBranchAccess) return;
     setSyncError(null);
@@ -219,12 +286,40 @@ export const VaultShell: React.FC = () => {
     const unsubOpening = subscribeToOpeningBalance(activeBranchCode, () => {
       setOpeningNonce((n) => n + 1);
     });
+
+    let unsubExtensions: () => void = () => {};
+    if (isCurrentBranchExtension && activeBranchCode) {
+      unsubExtensions = subscribeToExtensionBalance(
+        activeBranchCode,
+        selectedDate,
+        (bal) => setExtensionBalances(bal ? [bal] : []),
+        (err) => setSyncError(err)
+      );
+    } else if (linkedExtensions.length > 0 && activeBranchCode) {
+      unsubExtensions = subscribeToExtensionBalancesForParent(
+        activeBranchCode,
+        selectedDate,
+        setExtensionBalances,
+        (err) => setSyncError(err)
+      );
+    } else {
+      setExtensionBalances([]);
+    }
+
     return () => {
       unsubMovements();
       unsubBalance();
       unsubOpening();
+      unsubExtensions();
     };
-  }, [activeBranchCode, selectedDate, branchesLoaded, hasMultiBranchAccess]);
+  }, [
+    activeBranchCode,
+    selectedDate,
+    branchesLoaded,
+    hasMultiBranchAccess,
+    isCurrentBranchExtension,
+    linkedExtensions.length,
+  ]);
 
   // If the day is CLOSED, use the frozen openingBooks snapshot from dailyBalance; otherwise use carried-forward opening
   const effectiveOpeningBooks = useMemo(() => {
@@ -276,15 +371,29 @@ export const VaultShell: React.FC = () => {
     [movements]
   );
 
+  const unapprovedExtCount = useMemo(
+    () =>
+      extensionBalances.filter(
+        (b) => b.status === 'PENDING' || b.status === 'RECOMMENDED'
+      ).length,
+    [extensionBalances]
+  );
+
   const queueBadgeCount = useMemo(() => {
     if (effectiveRole === 'SUPERVISOR') {
-      return movements.filter((m) => m.status === 'PENDING').length;
+      return (
+        movements.filter((m) => m.status === 'PENDING').length +
+        extensionBalances.filter((b) => b.status === 'PENDING').length
+      );
     }
     if (effectiveRole === 'MANAGER') {
-      return movements.filter((m) => m.status === 'RECOMMENDED').length;
+      return (
+        movements.filter((m) => m.status === 'RECOMMENDED').length +
+        extensionBalances.filter((b) => b.status === 'RECOMMENDED').length
+      );
     }
-    return unapprovedMovementCount;
-  }, [effectiveRole, movements, unapprovedMovementCount]);
+    return unapprovedMovementCount + unapprovedExtCount;
+  }, [effectiveRole, movements, extensionBalances, unapprovedMovementCount, unapprovedExtCount]);
 
   const isDayClosed = dailyBalance?.status === 'CLOSED';
 
@@ -474,16 +583,17 @@ export const VaultShell: React.FC = () => {
                 </span>
               )}
 
-              {hasMultiBranchAccess && branches.length > 0 && (
+              {accessibleBranches.length > 1 && (
                 <select
                   aria-label="Switch branch view"
                   value={activeBranchCode}
-                  onChange={(e) => setAdminBranchCode(e.target.value)}
-                  className="hidden md:block h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[220px]"
+                  onChange={(e) => setSelectedBranchCode(e.target.value)}
+                  className="hidden md:block h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 max-w-[250px]"
                 >
-                  {branches.map((b) => (
+                  {accessibleBranches.map((b) => (
                     <option key={b.id} value={b.branchCode}>
                       {b.branchCode} — {b.name}
+                      {b.isExtension ? ' (Ext)' : ''}
                     </option>
                   ))}
                 </select>
@@ -605,16 +715,17 @@ export const VaultShell: React.FC = () => {
 
           {/* Mobile / Small-Tablet Context Strip (keeps Eye icon fixed at top-right corner) */}
           <div className="md:hidden border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-2 bg-slate-50/70 dark:bg-slate-950/40">
-            {hasMultiBranchAccess && branches.length > 0 && (
+            {accessibleBranches.length > 1 && (
               <select
                 aria-label="Switch branch view"
                 value={activeBranchCode}
-                onChange={(e) => setAdminBranchCode(e.target.value)}
+                onChange={(e) => setSelectedBranchCode(e.target.value)}
                 className="flex-1 min-w-0 h-9 px-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                {branches.map((b) => (
+                {accessibleBranches.map((b) => (
                   <option key={b.id} value={b.branchCode}>
                     {b.branchCode} — {b.name}
+                    {b.isExtension ? ' (Ext)' : ''}
                   </option>
                 ))}
               </select>
@@ -690,13 +801,19 @@ export const VaultShell: React.FC = () => {
                   user={effectiveActor}
                   branchCode={activeBranchCode}
                   branchName={activeBranchName}
+                  activeBranch={activeBranchObj}
+                  parentMainBranch={parentMainBranch}
+                  linkedExtensions={linkedExtensions}
+                  extensionBalances={extensionBalances}
                   selectedDate={selectedDate}
                   openingSourceLabel={openingSourceLabel}
                   openingBooks={effectiveOpeningBooks}
+                  expectedClosingBooks={expectedClosingBooks}
                   reconciliations={reconciliations}
                   movements={movements}
                   dailyBalance={dailyBalance}
                   onNavigate={(tab) => setActiveTab(tab)}
+                  onSwitchBranch={(code) => setSelectedBranchCode(code)}
                   onOpeningSaved={() => setOpeningNonce((n) => n + 1)}
                 />
               )}
@@ -715,6 +832,7 @@ export const VaultShell: React.FC = () => {
                   user={effectiveActor}
                   selectedDate={selectedDate}
                   movements={movements}
+                  extensionBalances={extensionBalances}
                   isDayClosed={isDayClosed}
                 />
               )}
@@ -724,6 +842,10 @@ export const VaultShell: React.FC = () => {
                   user={effectiveActor}
                   branchCode={activeBranchCode}
                   branchName={activeBranchName}
+                  activeBranch={activeBranchObj}
+                  parentMainBranch={parentMainBranch}
+                  linkedExtensions={linkedExtensions}
+                  extensionBalances={extensionBalances}
                   selectedDate={selectedDate}
                   openingSourceLabel={openingSourceLabel}
                   openingBooks={effectiveOpeningBooks}

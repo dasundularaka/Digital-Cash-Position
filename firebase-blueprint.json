@@ -39,10 +39,63 @@
         "notes": { "type": "string", "maxLength": 400 },
         "mapLink": { "type": "string", "maxLength": 400 },
         "active": { "type": "boolean" },
+        "isExtension": { "type": "boolean" },
+        "parentBranchCode": { "type": ["string", "null"], "maxLength": 24 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "branchCode", "name"]
+    },
+    "BranchLink": {
+      "title": "Extension Branch Link",
+      "description": "Trusted mapping of an extension branch code to its parent main branch code",
+      "type": "object",
+      "properties": {
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": ["string", "null"], "maxLength": 120 },
+        "parentBranchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["branchCode", "parentBranchCode", "active"]
+    },
+    "ExtensionBranchBalance": {
+      "title": "Extension Branch Balance Submission",
+      "description": "Chief Teller submitted balance for an extension branch awaiting Supervisor recommendation and Manager approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "parentBranchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "books": { "type": "object" },
+        "totalLkr": { "type": "number" },
+        "remarks": { "type": ["string", "null"], "maxLength": 500 },
+        "status": { "type": "string", "enum": ["PENDING", "RECOMMENDED", "APPROVED", "REJECTED"] },
+        "submittedByUid": { "type": "string", "maxLength": 128 },
+        "submittedByName": { "type": "string", "maxLength": 120 },
+        "submittedByEmployeeId": { "type": "string", "maxLength": 40 },
+        "submittedByEmail": { "type": ["string", "null"], "maxLength": 160 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "supervisorUid": { "type": ["string", "null"], "maxLength": 128 },
+        "supervisorName": { "type": ["string", "null"], "maxLength": 120 },
+        "supervisorEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "recommendedAt": { "type": ["string", "null"], "format": "date-time" },
+        "checkerUid": { "type": ["string", "null"], "maxLength": 128 },
+        "checkerName": { "type": ["string", "null"], "maxLength": 120 },
+        "checkerEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "rejectedByRole": { "type": ["string", "null"], "maxLength": 32 },
+        "rejectionReason": { "type": ["string", "null"], "maxLength": 500 },
+        "reviewedAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "branchCode", "branchName", "parentBranchCode", "date",
+        "books", "totalLkr", "status", "submittedByUid", "submittedByName",
+        "submittedByEmployeeId", "submittedAt", "createdAt", "updatedAt"
+      ]
     },
     "VaultOpeningBalance": {
       "title": "Branch Vault Opening Balance",
@@ -178,7 +231,15 @@
     },
     "/branches/{branchId}": {
       "schema": { "$ref": "#/entities/Branch" },
-      "description": "Bank branches synchronized with the shared database"
+      "description": "Bank branches and extension branches synchronized with the shared database"
+    },
+    "/branch_links/{branchCode}": {
+      "schema": { "$ref": "#/entities/BranchLink" },
+      "description": "Trusted admin-managed mapping of extension branch codes to their parent main branch"
+    },
+    "/extension_balances/{balanceId}": {
+      "schema": { "$ref": "#/entities/ExtensionBranchBalance" },
+      "description": "Extension branch daily balance submissions awaiting Supervisor recommendation and Manager approval"
     },
     "/vault_openings/{branchCode}": {
       "schema": { "$ref": "#/entities/VaultOpeningBalance" },

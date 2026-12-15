@@ -85,21 +85,32 @@ service cloud.firestore {
       return isActiveUser() && branchCode != '' && myUserData().get('branchCode', '') == branchCode;
     }
 
+    function isMainBranchFor(targetBranchCode) {
+      return targetBranchCode != ''
+        && exists(/databases/$(database)/documents/branch_links/$(targetBranchCode))
+        && get(/databases/$(database)/documents/branch_links/$(targetBranchCode)).data.get('active', true) != false
+        && get(/databases/$(database)/documents/branch_links/$(targetBranchCode)).data.get('parentBranchCode', '') == myUserData().get('branchCode', '');
+    }
+
+    function canAccessBranch(branchCode) {
+      return isBranchUser(branchCode) || (isActiveUser() && isMainBranchFor(branchCode));
+    }
+
     function isUserForBranch(branchCode) {
       return isSuperAdmin() || (
-        isBranchUser(branchCode) && myVaultRole() in ['USER', 'MAKER', 'user', 'maker', 'employee', 'staff']
+        canAccessBranch(branchCode) && myVaultRole() in ['USER', 'MAKER', 'user', 'maker', 'employee', 'staff']
       );
     }
 
     function isSupervisorForBranch(branchCode) {
       return isSuperAdmin() || (
-        isBranchUser(branchCode) && myVaultRole() in ['SUPERVISOR', 'supervisor', 'Supervisor']
+        canAccessBranch(branchCode) && myVaultRole() in ['SUPERVISOR', 'supervisor', 'Supervisor']
       );
     }
 
     function isManagerForBranch(branchCode) {
       return isSuperAdmin() || (
-        isBranchUser(branchCode) && myVaultRole() in ['MANAGER', 'CHECKER', 'manager', 'Manager', 'checker']
+        canAccessBranch(branchCode) && myVaultRole() in ['MANAGER', 'CHECKER', 'manager', 'Manager', 'checker']
       );
     }
 
@@ -268,13 +279,82 @@ service cloud.firestore {
         && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400))
         && (!('mapLink' in data) || data.mapLink == null || (data.mapLink is string && data.mapLink.size() <= 400))
         && (!('active' in data) || data.active == null || (data.active is bool))
+        && (!('isExtension' in data) || data.isExtension == null || (data.isExtension is bool))
+        && (!('parentBranchCode' in data) || data.parentBranchCode == null || data.parentBranchCode == '' || (isValidBranchCode(data.parentBranchCode) && data.parentBranchCode != data.branchCode))
+        && (!(data.get('isExtension', false) == true) || (data.get('parentBranchCode', '') is string && isValidBranchCode(data.get('parentBranchCode', ''))))
         && (!('createdAt' in data) || isValidTimestampOrStrOrInt(data.createdAt))
         && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
     }
 
     function isValidBranchPayload(data) {
       return isValidBranchFields(data)
-        && data.keys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt']);
+        && data.keys().hasOnly([
+          'id', 'name', 'branchCode', 'address', 'telephone', 'email',
+          'notes', 'mapLink', 'active', 'isExtension', 'parentBranchCode',
+          'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidBranchLink(data) {
+      return data.keys().hasAll(['branchCode', 'parentBranchCode', 'active'])
+        && data.keys().hasOnly(['branchCode', 'branchName', 'parentBranchCode', 'active', 'updatedAt'])
+        && isValidBranchCode(data.branchCode)
+        && isValidBranchCode(data.parentBranchCode)
+        && data.branchCode != data.parentBranchCode
+        && (!('branchName' in data) || data.branchName == null || (data.branchName is string && data.branchName.size() <= 120))
+        && data.active is bool
+        && (!('updatedAt' in data) || isValidTimestampOrStrOrInt(data.updatedAt));
+    }
+
+    function isValidExtensionBalance(data) {
+      return data.keys().hasAll([
+          'id', 'branchCode', 'branchName', 'parentBranchCode', 'date',
+          'books', 'totalLkr', 'status',
+          'submittedByUid', 'submittedByName', 'submittedByEmployeeId',
+          'submittedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'branchName', 'parentBranchCode', 'date',
+          'books', 'totalLkr', 'remarks', 'status',
+          'submittedByUid', 'submittedByName', 'submittedByEmployeeId', 'submittedByEmail', 'submittedAt',
+          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidBranchCode(data.branchCode)
+        && isValidBranchCode(data.parentBranchCode)
+        && data.branchCode != data.parentBranchCode
+        && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
+        && isValidDateStr(data.date)
+        && data.id == dailyBalanceDocId(data.branchCode, data.date)
+        && isValidBooksMap(data.books, false)
+        && (data.totalLkr is int || data.totalLkr is float) && data.totalLkr >= 0
+        && (!('remarks' in data) || data.remarks == null || (data.remarks is string && data.remarks.size() <= 500))
+        && data.status in ['PENDING', 'RECOMMENDED', 'APPROVED', 'REJECTED']
+        && data.submittedByUid is string && data.submittedByUid.size() > 0 && data.submittedByUid.size() <= 128
+        && data.submittedByName is string && data.submittedByName.size() > 0 && data.submittedByName.size() <= 120
+        && data.submittedByEmployeeId is string && data.submittedByEmployeeId.size() > 0 && data.submittedByEmployeeId.size() <= 40
+        && (!('submittedByEmail' in data) || data.submittedByEmail == null || (data.submittedByEmail is string && data.submittedByEmail.size() <= 160))
+        && data.submittedAt is timestamp
+        && (!('supervisorUid' in data) || data.supervisorUid == null || (data.supervisorUid is string && data.supervisorUid.size() <= 128))
+        && (!('supervisorName' in data) || data.supervisorName == null || (data.supervisorName is string && data.supervisorName.size() <= 120))
+        && (!('supervisorEmployeeId' in data) || data.supervisorEmployeeId == null || (data.supervisorEmployeeId is string && data.supervisorEmployeeId.size() <= 40))
+        && (!('recommendedAt' in data) || data.recommendedAt == null || data.recommendedAt is timestamp)
+        && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
+        && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
+        && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
+        && (!('rejectedByRole' in data) || data.rejectedByRole == null || data.rejectedByRole in ['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN'])
+        && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasTrustedParentLink(extBranchCode, parentBranchCode) {
+      return exists(/databases/$(database)/documents/branch_links/$(extBranchCode))
+        && get(/databases/$(database)/documents/branch_links/$(extBranchCode)).data.get('active', true) != false
+        && get(/databases/$(database)/documents/branch_links/$(extBranchCode)).data.get('parentBranchCode', '') == parentBranchCode;
     }
 
     function isValidVaultOpening(data) {
@@ -463,9 +543,149 @@ service cloud.firestore {
         && isValidId(branchId)
         && isValidBranchFields(incoming())
         && incoming().id == existing().id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'branchCode', 'address', 'telephone', 'email', 'notes', 'mapLink', 'active', 'createdAt', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id', 'name', 'branchCode', 'address', 'telephone', 'email',
+          'notes', 'mapLink', 'active', 'isExtension', 'parentBranchCode',
+          'createdAt', 'updatedAt'
+        ])
         && isVaultAdmin();
       allow delete: if isVaultAdmin();
+    }
+
+    // Trusted Extension Branch -> Parent Main Branch Mapping
+    match /branch_links/{branchCode} {
+      allow get: if isSignedIn() && isValidBranchCode(branchCode);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidBranchCode(branchCode)
+        && isValidBranchLink(incoming())
+        && incoming().branchCode == branchCode
+        && isVaultAdmin();
+      allow update: if isSignedIn()
+        && isValidBranchCode(branchCode)
+        && isValidBranchLink(incoming())
+        && incoming().branchCode == branchCode
+        && isVaultAdmin();
+      allow delete: if isVaultAdmin();
+    }
+
+    // Extension Branch Balance Submissions (Chief Teller Submit -> Supervisor Recommend -> Manager Approve)
+    match /extension_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && (
+        isVaultAdmin() ||
+        (resource != null && (isBranchUser(existing().parentBranchCode) || canAccessBranch(existing().branchCode))) ||
+        (
+          resource == null &&
+          isActiveUser() &&
+          balanceId.size() > 11 &&
+          balanceId[balanceId.size() - 11 : balanceId.size() - 10] == '_' &&
+          canAccessBranch(balanceId[0 : balanceId.size() - 11])
+        )
+      );
+      allow list: if isVaultAdmin() || (
+        isActiveUser() && (
+          existing().parentBranchCode == myUserData().get('branchCode', '') ||
+          canAccessBranch(existing().branchCode)
+        )
+      );
+
+      // Strictly Chief Teller (USER) or Super Admin submits an extension branch balance for authorization
+      allow create: if isSignedIn()
+        && isValidId(balanceId)
+        && isValidExtensionBalance(incoming())
+        && incoming().id == balanceId
+        && isUserForBranch(incoming().branchCode)
+        && hasTrustedParentLink(incoming().branchCode, incoming().parentBranchCode)
+        && !isDayClosed(incoming().branchCode, incoming().date)
+        && !isDayClosed(incoming().parentBranchCode, incoming().date)
+        && incoming().status == 'PENDING'
+        && incoming().submittedByUid == request.auth.uid
+        && incoming().get('supervisorUid', null) == null
+        && incoming().get('supervisorName', null) == null
+        && incoming().get('supervisorEmployeeId', null) == null
+        && incoming().get('recommendedAt', null) == null
+        && incoming().get('checkerUid', null) == null
+        && incoming().get('checkerName', null) == null
+        && incoming().get('checkerEmployeeId', null) == null
+        && incoming().get('rejectedByRole', null) == null
+        && incoming().get('rejectionReason', null) == null
+        && incoming().get('reviewedAt', null) == null
+        && incoming().submittedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(balanceId)
+        && isValidExtensionBalance(incoming())
+        && incoming().id == existing().id
+        && incoming().branchCode == existing().branchCode
+        && incoming().parentBranchCode == existing().parentBranchCode
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && !isDayClosed(existing().branchCode, existing().date)
+        && !isDayClosed(existing().parentBranchCode, existing().date)
+        && incoming().updatedAt == request.time
+        && (
+          // Chief Teller (USER) or Super Admin updates/resubmits extension balance -> returns to PENDING authorization
+          (
+            isUserForBranch(existing().branchCode)
+            && incoming().status == 'PENDING'
+            && incoming().submittedByUid == request.auth.uid
+            && incoming().submittedAt == request.time
+            && incoming().get('supervisorUid', null) == null
+            && incoming().get('supervisorName', null) == null
+            && incoming().get('supervisorEmployeeId', null) == null
+            && incoming().get('recommendedAt', null) == null
+            && incoming().get('checkerUid', null) == null
+            && incoming().get('checkerName', null) == null
+            && incoming().get('checkerEmployeeId', null) == null
+            && incoming().get('rejectedByRole', null) == null
+            && incoming().get('rejectionReason', null) == null
+            && incoming().get('reviewedAt', null) == null
+          ) ||
+          // Stage 1: Supervisor Recommends or Rejects PENDING submission
+          (
+            existing().status == 'PENDING'
+            && isSupervisorForBranch(existing().branchCode)
+            && (isSuperAdmin() || existing().submittedByUid != request.auth.uid)
+            && (
+              (
+                incoming().status == 'RECOMMENDED'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt', 'updatedAt'
+                ])
+                && incoming().supervisorUid == request.auth.uid
+                && incoming().recommendedAt == request.time
+              ) ||
+              (
+                incoming().status == 'REJECTED'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
+                ])
+                && incoming().checkerUid == request.auth.uid
+                && incoming().reviewedAt == request.time
+                && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3
+              )
+            )
+          ) ||
+          // Stage 2: Manager Approves or Rejects RECOMMENDED submission
+          (
+            existing().status == 'RECOMMENDED'
+            && isManagerForBranch(existing().branchCode)
+            && (isSuperAdmin() || (existing().submittedByUid != request.auth.uid && existing().get('supervisorUid', '') != request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
+            ])
+            && incoming().checkerUid == request.auth.uid
+            && incoming().reviewedAt == request.time
+            && (
+              (incoming().status == 'APPROVED' && incoming().get('rejectionReason', null) == null) ||
+              (incoming().status == 'REJECTED' && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3)
+            )
+          )
+        );
+
+      allow delete: if false;
     }
 
     // User profiles: Super Admin has full access; Admin manages non-Super-Admin users ONLY; self-updates strictly scoped
@@ -589,8 +809,8 @@ service cloud.firestore {
 
     // Branch initial opening balances (Running Cash, New Notes, Coins, Sundries & Unserviceable)
     match /vault_openings/{branchCode} {
-      allow get: if isValidBranchCode(branchCode) && (isVaultAdmin() || isBranchUser(branchCode));
-      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
+      allow get: if isValidBranchCode(branchCode) && (isVaultAdmin() || canAccessBranch(branchCode));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
       allow create: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidVaultOpening(incoming())
@@ -629,8 +849,8 @@ service cloud.firestore {
 
     // Multi-Tier Vault Cash Movements (User Submit -> Supervisor Recommend -> Manager Approve)
     match /vault_movements/{movementId} {
-      allow get: if isValidId(movementId) && (isVaultAdmin() || isBranchUser(existing().branchCode));
-      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
+      allow get: if isValidId(movementId) && (isVaultAdmin() || canAccessBranch(existing().branchCode));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
 
       // Active USER (or SUPER_ADMIN) submits PENDING movement on an open day
       allow create: if isSignedIn()
@@ -707,16 +927,16 @@ service cloud.firestore {
     match /daily_balances/{balanceId} {
       allow get: if isValidId(balanceId) && (
         isVaultAdmin() ||
-        (resource != null && isBranchUser(existing().branchCode)) ||
+        (resource != null && canAccessBranch(existing().branchCode)) ||
         (
           resource == null &&
           isActiveUser() &&
           balanceId.size() > 11 &&
           balanceId[balanceId.size() - 11 : balanceId.size() - 10] == '_' &&
-          balanceId[0 : balanceId.size() - 11] == myUserData().get('branchCode', '')
+          canAccessBranch(balanceId[0 : balanceId.size() - 11])
         )
       );
-      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
 
       // Manager (or Super Admin) locks EOD register directly, or User saves draft/count
       allow create: if isSignedIn()
@@ -857,8 +1077,8 @@ service cloud.firestore {
 
     // Append-only Audit Trail
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && (isVaultAdmin() || isBranchUser(existing().branchCode));
-      allow list: if isVaultAdmin() || (isActiveUser() && existing().branchCode == myUserData().get('branchCode', ''));
+      allow get: if isValidId(logId) && (isVaultAdmin() || canAccessBranch(existing().branchCode));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
       allow create: if isSignedIn()
         && isValidId(logId)
         && isValidAuditLog(incoming())
@@ -868,7 +1088,7 @@ service cloud.firestore {
         && (!(incoming().actorRole in ['ADMIN', 'admin', 'Admin']) || isVaultAdmin())
         && (
           isVaultAdmin() ||
-          isBranchUser(incoming().branchCode) ||
+          canAccessBranch(incoming().branchCode) ||
           (isActiveUser() && incoming().branchCode == 'SYSTEM' && incoming().action in ['USER_LOGIN', 'USER_LOGOUT'])
         );
       allow update, delete: if false;

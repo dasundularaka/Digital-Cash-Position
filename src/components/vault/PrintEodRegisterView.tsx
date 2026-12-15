@@ -9,7 +9,9 @@ import {
 import {
   BookReconciliationSummary,
   DailyBalanceRecord,
+  ExtensionBranchBalance,
   FourBookCounts,
+  VaultBranch,
   VaultMovement,
   VaultUserProfile,
 } from '../../types/vault';
@@ -26,6 +28,10 @@ interface PrintEodRegisterViewProps {
   user: VaultUserProfile;
   branchCode: string;
   branchName: string;
+  activeBranch?: VaultBranch | null;
+  parentMainBranch?: VaultBranch | null;
+  linkedExtensions?: VaultBranch[];
+  extensionBalances?: ExtensionBranchBalance[];
   selectedDate: string;
   openingSourceLabel: string;
   openingBooks: FourBookCounts;
@@ -43,6 +49,10 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   user,
   branchCode,
   branchName,
+  activeBranch,
+  parentMainBranch,
+  linkedExtensions = [],
+  extensionBalances = [],
   selectedDate,
   openingSourceLabel,
   openingBooks,
@@ -78,6 +88,14 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   const grandLodged = reconciliations.reduce((s, r) => s + r.lodgedTotalLkr, 0);
   const grandClosing = reconciliations.reduce((s, r) => s + r.expectedTotalLkr, 0);
   const grandNetMovement = grandLodged - grandIssued;
+
+  const isExtensionView = Boolean(activeBranch?.isExtension && activeBranch?.parentBranchCode);
+  const authorizedExtTotal = extensionBalances
+    .filter((b) => b.status === 'APPROVED')
+    .reduce((s, b) => s + (b.totalLkr || 0), 0);
+  const ownExtBalance = isExtensionView
+    ? extensionBalances.find((b) => b.branchCode === branchCode) || null
+    : null;
 
   const approvedMovements = useMemo(
     () => movements.filter((m) => m.status === 'APPROVED'),
@@ -313,6 +331,13 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                 <strong>{dayOfWeek}</strong>
               </div>
             </div>
+            {isExtensionView && activeBranch?.parentBranchCode && (
+              <div className="text-[11px] font-semibold text-slate-800">
+                Extension Branch maintained by Main Branch: <span className="font-mono">{activeBranch.parentBranchCode}</span>
+                {parentMainBranch ? ` — ${parentMainBranch.name}` : ''}
+                {ownExtBalance ? ` · Declared Extension Balance (${ownExtBalance.status}): ${formatLkr(ownExtBalance.totalLkr)}` : ''}
+              </div>
+            )}
             <div className="text-[11px] text-slate-600">{openingSourceLabel}</div>
           </div>
 
@@ -421,6 +446,93 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Maintained Extension Branches Balance Schedule (Main Branch Only) */}
+        {!isExtensionView && linkedExtensions.length > 0 && (
+          <div className="print-avoid-break space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                Maintained Extension Branches Balance Schedule ({linkedExtensions.length})
+              </h2>
+              <span className="text-[11px] text-slate-600">
+                Authorized extension balances consolidate into the Main Branch total
+              </span>
+            </div>
+
+            <div className="border border-slate-400 rounded-md overflow-hidden">
+              <table className="w-full text-[10px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-300 bg-slate-100 text-slate-700">
+                    <th className="py-1.5 px-2.5 text-left">Extension Code &amp; Name</th>
+                    <th className="py-1.5 px-2 text-left">Authorization Status</th>
+                    <th className="py-1.5 px-2 text-left">Chief Teller / Authorizers</th>
+                    <th className="py-1.5 px-2.5 text-right">Submitted Balance (LKR)</th>
+                    <th className="py-1.5 px-2.5 text-right">Authorized Total (LKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {linkedExtensions.map((ext) => {
+                    const extBal = extensionBalances.find((b) => b.branchCode === ext.branchCode);
+                    const isAuth = extBal?.status === 'APPROVED';
+                    return (
+                      <tr key={ext.id}>
+                        <td className="py-1.5 px-2.5 font-semibold">
+                          <span className="font-mono">{ext.branchCode}</span> — {ext.name}
+                        </td>
+                        <td className="py-1.5 px-2">
+                          {extBal
+                            ? extBal.status === 'APPROVED'
+                              ? 'AUTHORIZED'
+                              : extBal.status === 'RECOMMENDED'
+                              ? 'RECOMMENDED (Pending Mgr)'
+                              : extBal.status === 'PENDING'
+                              ? 'PENDING (Pending Sup)'
+                              : 'REJECTED'
+                            : 'NOT SUBMITTED'}
+                        </td>
+                        <td className="py-1.5 px-2 text-[9px] text-slate-600">
+                          {extBal ? (
+                            <>
+                              Teller: {extBal.submittedByName}
+                              {extBal.supervisorName ? ` · Sup: ${extBal.supervisorName}` : ''}
+                              {extBal.checkerName ? ` · Mgr: ${extBal.checkerName}` : ''}
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {extBal ? formatLkr(extBal.totalLkr) : 'LKR 0.00'}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold whitespace-nowrap">
+                          {isAuth && extBal ? formatLkr(extBal.totalLkr) : 'LKR 0.00'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-slate-400 bg-slate-50 font-mono tabular-nums font-bold">
+                    <td colSpan={4} className="py-1.5 px-2.5 font-sans text-right">
+                      Total Authorized Extension Balances
+                    </td>
+                    <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                      {formatLkr(authorizedExtTotal)}
+                    </td>
+                  </tr>
+                  <tr className="border-t-2 border-slate-900 bg-slate-100 font-mono tabular-nums font-extrabold text-slate-950">
+                    <td colSpan={4} className="py-2 px-2.5 font-sans text-right">
+                      Consolidated Closing Cash (Main Branch + Authorized Extensions)
+                    </td>
+                    <td className="py-2 px-2.5 text-right whitespace-nowrap text-xs">
+                      {formatLkr(grandClosing + authorizedExtTotal)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Section 2: Denomination Breakdown by Book */}
         <div className="space-y-2">

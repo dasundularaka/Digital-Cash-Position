@@ -49,8 +49,39 @@ export interface VaultBranch {
   email?: string;
   notes?: string;
   active?: boolean;
+  isExtension?: boolean;
+  parentBranchCode?: string | null;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface ExtensionBranchBalance {
+  id: string; // `${branchCode}_${date}`
+  branchCode: string;
+  branchName: string;
+  parentBranchCode: string;
+  date: string; // YYYY-MM-DD
+  books: FourBookCounts;
+  totalLkr: number;
+  remarks?: string | null;
+  status: MovementStatus; // PENDING | RECOMMENDED | APPROVED | REJECTED
+  submittedByUid: string;
+  submittedByName: string;
+  submittedByEmployeeId: string;
+  submittedByEmail?: string | null;
+  submittedAt?: unknown;
+  supervisorUid?: string | null;
+  supervisorName?: string | null;
+  supervisorEmployeeId?: string | null;
+  recommendedAt?: unknown;
+  checkerUid?: string | null;
+  checkerName?: string | null;
+  checkerEmployeeId?: string | null;
+  rejectedByRole?: string | null;
+  rejectionReason?: string | null;
+  reviewedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type DenominationCounts = Record<string, number>;

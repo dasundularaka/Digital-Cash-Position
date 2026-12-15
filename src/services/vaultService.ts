@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -25,6 +26,7 @@ import { handleFirestoreError, OperationType } from '../firebase/errors';
 import {
   DailyBalanceRecord,
   DenominationCounts,
+  ExtensionBranchBalance,
   FourBookCounts,
   MovementDirection,
   VaultAuditLog,
@@ -235,6 +237,7 @@ export async function fetchBranchesOnce(): Promise<VaultBranch[]> {
     return snap.docs
       .map((d) => {
         const data = d.data() as Record<string, any>;
+        const isExtension = Boolean(data.isExtension && data.parentBranchCode);
         return {
           id: String(data.id || d.id),
           branchCode: normalizeBranchCode(data.branchCode || d.id),
@@ -244,6 +247,8 @@ export async function fetchBranchesOnce(): Promise<VaultBranch[]> {
           email: data.email ? String(data.email) : undefined,
           notes: data.notes ? String(data.notes) : undefined,
           active: data.active !== false,
+          isExtension,
+          parentBranchCode: isExtension ? normalizeBranchCode(data.parentBranchCode) : null,
         } as VaultBranch;
       })
       .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
@@ -263,6 +268,7 @@ export function subscribeToBranches(
       const list = snap.docs
         .map((d) => {
           const data = d.data() as Record<string, any>;
+          const isExtension = Boolean(data.isExtension && data.parentBranchCode);
           return {
             id: String(data.id || d.id),
             branchCode: normalizeBranchCode(data.branchCode || d.id),
@@ -272,6 +278,8 @@ export function subscribeToBranches(
             email: data.email ? String(data.email) : undefined,
             notes: data.notes ? String(data.notes) : undefined,
             active: data.active !== false,
+            isExtension,
+            parentBranchCode: isExtension ? normalizeBranchCode(data.parentBranchCode) : null,
           } as VaultBranch;
         })
         .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
@@ -912,31 +920,383 @@ export async function finalizeAndLockEodRegister(params: {
   }
 }
 
+export function subscribeToExtensionBalancesForParent(
+  parentBranchCode: string,
+  date: string,
+  onData: (balances: ExtensionBranchBalance[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!parentBranchCode) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'extension_balances'),
+    where('parentBranchCode', '==', parentBranchCode),
+    where('date', '==', date),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as ExtensionBranchBalance)
+        .sort((a, b) => a.branchCode.localeCompare(b.branchCode, undefined, { numeric: true }));
+      onData(list);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(
+        err,
+        'Failed to sync extension branch balances.',
+        'Extension Balances'
+      );
+      onError?.(msg);
+    }
+  );
+}
+
+export function subscribeToExtensionBalance(
+  branchCode: string,
+  date: string,
+  onData: (balance: ExtensionBranchBalance | null) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!branchCode) {
+    onData(null);
+    return () => {};
+  }
+  const id = `${branchCode}_${date}`;
+  return onSnapshot(
+    doc(db, 'extension_balances', id),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as ExtensionBranchBalance) : null);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(
+        err,
+        'Failed to sync extension branch balance.',
+        'Extension Balance'
+      );
+      onError?.(msg);
+    }
+  );
+}
+
+export async function submitExtensionBranchBalance(params: {
+  actor: VaultUserProfile;
+  extensionBranch: VaultBranch;
+  parentBranchCode: string;
+  date: string;
+  books: FourBookCounts;
+  remarks?: string;
+}): Promise<void> {
+  const { actor, extensionBranch, parentBranchCode, date } = params;
+  const superAdminOverride = isActorSuperAdmin(actor);
+  if (actor.role !== 'USER' && !superAdminOverride) {
+    throw new Error('Only a Chief Teller (User) can add or update an extension branch balance.');
+  }
+
+  const extCode = normalizeBranchCode(extensionBranch.branchCode).slice(0, 24);
+  const cleanParent = normalizeBranchCode(parentBranchCode).slice(0, 24);
+  if (!extCode || !cleanParent || extCode === cleanParent) {
+    throw new Error('Extension branch must be assigned to a valid parent main branch.');
+  }
+
+  const normalizedBooks = normalizeFourBookCounts(params.books);
+  const totalLkr = calculateFourBooksTotalLkr(normalizedBooks);
+  const balanceId = `${extCode}_${date}`;
+  const path = `extension_balances/${balanceId}`;
+  const docRef = doc(db, 'extension_balances', balanceId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const mutableFields = {
+      branchName: (extensionBranch.name || extCode).trim().slice(0, 120),
+      books: normalizedBooks,
+      totalLkr,
+      remarks: params.remarks?.trim().slice(0, 500) || null,
+      status: 'PENDING' as const,
+      submittedByUid: actor.uid.slice(0, 128),
+      submittedByName: (actor.fullName || 'Chief Teller').trim().slice(0, 120),
+      submittedByEmployeeId: (actor.employeeId || 'STAFF').trim().slice(0, 40),
+      submittedByEmail: (actor.email || '').trim().slice(0, 160) || null,
+      submittedAt: serverTimestamp(),
+      supervisorUid: null,
+      supervisorName: null,
+      supervisorEmployeeId: null,
+      recommendedAt: null,
+      checkerUid: null,
+      checkerName: null,
+      checkerEmployeeId: null,
+      rejectedByRole: null,
+      rejectionReason: null,
+      reviewedAt: null,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, mutableFields);
+    } else {
+      await setDoc(docRef, {
+        id: balanceId,
+        branchCode: extCode,
+        parentBranchCode: cleanParent,
+        date,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await appendVaultAuditLog({
+      branchCode: extCode,
+      date,
+      action: existingSnap.exists() ? 'EXT_BALANCE_UPDATED' : 'EXT_BALANCE_SUBMITTED',
+      actor,
+      targetType: 'extension_balance',
+      targetId: balanceId,
+      summary: `${existingSnap.exists() ? 'Updated' : 'Added'} extension branch ${extCode} (${extensionBranch.name}) balance for Supervisor & Manager authorization`,
+      amountLkr: totalLkr,
+    });
+
+    showIslandSuccess(
+      `Extension branch ${extCode} balance (${formatLkrSimple(totalLkr)}) submitted for authorization.`,
+      'Extension Balance Submitted'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Could not submit extension branch balance.',
+      'Extension Balance'
+    );
+    showIslandError(msg, 'Submission Rejected');
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function formatLkrSimple(val: number): string {
+  return `LKR ${Math.round(val).toLocaleString('en-LK')}`;
+}
+
+export async function recommendExtensionBranchBalance(params: {
+  balance: ExtensionBranchBalance;
+  supervisor: VaultUserProfile;
+}): Promise<void> {
+  const { balance, supervisor } = params;
+  const superAdminOverride = isActorSuperAdmin(supervisor);
+
+  if (balance.status !== 'PENDING') {
+    throw new Error('Only PENDING extension balances can be recommended.');
+  }
+  if (!superAdminOverride && balance.submittedByUid === supervisor.uid) {
+    const msg = 'Dual Control Violation: You cannot recommend your own submitted extension balance.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `extension_balances/${balance.id}`;
+  try {
+    await updateDoc(doc(db, 'extension_balances', balance.id), {
+      status: 'RECOMMENDED',
+      supervisorUid: supervisor.uid.slice(0, 128),
+      supervisorName: (supervisor.fullName || 'Supervisor').trim().slice(0, 120),
+      supervisorEmployeeId: (supervisor.employeeId || 'SUP').trim().slice(0, 40),
+      recommendedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: balance.branchCode,
+      date: balance.date,
+      action: 'EXT_BALANCE_RECOMMENDED',
+      actor: supervisor,
+      targetType: 'extension_balance',
+      targetId: balance.id,
+      summary: `Recommended extension branch ${balance.branchCode} (${balance.branchName}) balance for Manager approval`,
+      amountLkr: balance.totalLkr,
+    });
+
+    showIslandSuccess(
+      `Recommended extension ${balance.branchCode} balance for Manager approval.`,
+      'Extension Balance Recommended'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to recommend extension branch balance.',
+      'Recommend Extension Balance'
+    );
+    showIslandError(msg, 'Recommendation Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function approveExtensionBranchBalance(params: {
+  balance: ExtensionBranchBalance;
+  checker: VaultUserProfile;
+}): Promise<void> {
+  const { balance, checker } = params;
+  const superAdminOverride = isActorSuperAdmin(checker);
+
+  if (balance.status !== 'RECOMMENDED') {
+    throw new Error('Extension balance must be RECOMMENDED by a Supervisor before Manager approval.');
+  }
+  if (
+    !superAdminOverride &&
+    (balance.submittedByUid === checker.uid || balance.supervisorUid === checker.uid)
+  ) {
+    const msg =
+      'Dual Control Violation: Approving Manager must differ from submitting Chief Teller and recommending Supervisor.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `extension_balances/${balance.id}`;
+  try {
+    await updateDoc(doc(db, 'extension_balances', balance.id), {
+      status: 'APPROVED',
+      checkerUid: checker.uid.slice(0, 128),
+      checkerName: (checker.fullName || 'Manager').trim().slice(0, 120),
+      checkerEmployeeId: (checker.employeeId || 'MGR').trim().slice(0, 40),
+      rejectedByRole: null,
+      rejectionReason: null,
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: balance.branchCode,
+      date: balance.date,
+      action: 'EXT_BALANCE_APPROVED',
+      actor: checker,
+      targetType: 'extension_balance',
+      targetId: balance.id,
+      summary: `Authorized extension branch ${balance.branchCode} (${balance.branchName}) balance`,
+      amountLkr: balance.totalLkr,
+    });
+
+    showIslandSuccess(
+      `Authorized extension branch ${balance.branchCode} balance.`,
+      'Extension Balance Authorized'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to authorize extension branch balance.',
+      'Authorize Extension Balance'
+    );
+    showIslandError(msg, 'Authorization Rejected');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectExtensionBranchBalance(params: {
+  balance: ExtensionBranchBalance;
+  checker: VaultUserProfile;
+  rejectionReason: string;
+}): Promise<void> {
+  const { balance, checker, rejectionReason } = params;
+  const cleanReason = rejectionReason.trim();
+  const superAdminOverride = isActorSuperAdmin(checker);
+
+  if (cleanReason.length < 3) {
+    throw new Error('A clear rejection reason (at least 3 characters) is required.');
+  }
+  if (
+    !superAdminOverride &&
+    (balance.submittedByUid === checker.uid || balance.supervisorUid === checker.uid)
+  ) {
+    const msg = 'Dual Control Violation: You cannot reject your own submission or recommendation.';
+    showIslandWarning(msg, 'Dual Control');
+    throw new Error(msg);
+  }
+
+  const path = `extension_balances/${balance.id}`;
+  try {
+    await updateDoc(doc(db, 'extension_balances', balance.id), {
+      status: 'REJECTED',
+      checkerUid: checker.uid.slice(0, 128),
+      checkerName: (checker.fullName || 'Reviewer').trim().slice(0, 120),
+      checkerEmployeeId: (checker.employeeId || 'REV').trim().slice(0, 40),
+      rejectedByRole: checker.role,
+      rejectionReason: cleanReason.slice(0, 500),
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendVaultAuditLog({
+      branchCode: balance.branchCode,
+      date: balance.date,
+      action: 'EXT_BALANCE_REJECTED',
+      actor: checker,
+      targetType: 'extension_balance',
+      targetId: balance.id,
+      summary: `Rejected extension branch ${balance.branchCode} balance (${getRoleLabel(checker.role)}): ${cleanReason}`,
+      amountLkr: balance.totalLkr,
+    });
+
+    showIslandWarning(
+      `Extension branch ${balance.branchCode} balance rejected.`,
+      'Extension Balance Rejected'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to reject extension branch balance.',
+      'Reject Extension Balance'
+    );
+    showIslandError(msg, 'Rejection Failed');
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function saveVaultBranch(params: {
   branch: VaultBranch;
   actor: VaultUserProfile;
 }): Promise<void> {
-  const cleanCode = normalizeBranchCode(params.branch.branchCode);
+  const cleanCode = normalizeBranchCode(params.branch.branchCode).slice(0, 24);
   const id = params.branch.id || `br_${cleanCode.toLowerCase()}`;
   const path = `branches/${id}`;
   const nowIso = new Date().toISOString();
+  const isExtension = Boolean(params.branch.isExtension);
+  const cleanParent = isExtension
+    ? normalizeBranchCode(params.branch.parentBranchCode).slice(0, 24)
+    : '';
+
+  if (isExtension && (!cleanParent || cleanParent === cleanCode)) {
+    throw new Error('Extension branches must be assigned to a different Main Branch.');
+  }
 
   try {
     await setDoc(
       doc(db, 'branches', id),
       sanitizeFirestoreData({
         id: id.slice(0, 128),
-        branchCode: cleanCode.slice(0, 24),
+        branchCode: cleanCode,
         name: params.branch.name.trim().slice(0, 120),
         address: (params.branch.address?.trim() || '').slice(0, 240),
         telephone: (params.branch.telephone?.trim() || '').slice(0, 40),
         email: (params.branch.email?.trim() || '').slice(0, 160),
         active: params.branch.active !== false,
+        isExtension,
+        parentBranchCode: isExtension ? cleanParent : null,
         createdAt: params.branch.createdAt || nowIso,
         updatedAt: nowIso,
       }),
       { merge: true }
     );
+
+    const linkRef = doc(db, 'branch_links', cleanCode);
+    if (isExtension && cleanParent) {
+      await setDoc(linkRef, {
+        branchCode: cleanCode,
+        branchName: params.branch.name.trim().slice(0, 120),
+        parentBranchCode: cleanParent,
+        active: params.branch.active !== false,
+        updatedAt: nowIso,
+      });
+    } else {
+      await deleteDoc(linkRef).catch(() => {});
+    }
 
     await appendVaultAuditLog({
       branchCode: cleanCode,
@@ -945,10 +1305,17 @@ export async function saveVaultBranch(params: {
       actor: params.actor,
       targetType: 'branch',
       targetId: id,
-      summary: `Saved branch ${cleanCode} — ${params.branch.name.trim()}`,
+      summary: isExtension
+        ? `Saved extension branch ${cleanCode} — ${params.branch.name.trim()} (assigned to Main Branch ${cleanParent})`
+        : `Saved main branch ${cleanCode} — ${params.branch.name.trim()}`,
     });
 
-    showIslandSuccess(`Branch ${cleanCode} saved.`, 'Branch Directory Updated');
+    showIslandSuccess(
+      isExtension
+        ? `Extension branch ${cleanCode} assigned to Main Branch ${cleanParent}.`
+        : `Branch ${cleanCode} saved.`,
+      'Branch Directory Updated'
+    );
   } catch (error) {
     const msg = formatFirebaseActionError(error, 'Could not save branch.', 'Save Branch');
     showIslandError(msg, 'Branch Save Failed');
@@ -1206,6 +1573,8 @@ export async function syncUsersFromProjectDatabase(params: {
         if (!code || !name || existingCodes.has(code)) continue;
 
         const branchId = String(raw.id || bDoc.id).replace(/[^a-zA-Z0-9_-]/g, '_') || `br_${code.toLowerCase()}`;
+        const isExt = Boolean(raw.isExtension && raw.parentBranchCode);
+        const parentCode = isExt ? normalizeBranchCode(raw.parentBranchCode).slice(0, 24) : null;
         await setDoc(
           doc(db, 'branches', branchId),
           sanitizeFirestoreData({
@@ -1216,12 +1585,30 @@ export async function syncUsersFromProjectDatabase(params: {
             telephone: raw.telephone ? String(raw.telephone).slice(0, 40) : '',
             email: raw.email ? String(raw.email).slice(0, 160) : '',
             active: raw.active !== false,
+            isExtension: isExt,
+            parentBranchCode: parentCode,
             createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso,
             updatedAt: nowIso,
           }),
           { merge: true }
         );
-        const added: VaultBranch = { id: branchId, branchCode: code, name, active: raw.active !== false };
+        if (isExt && parentCode) {
+          await setDoc(doc(db, 'branch_links', code), {
+            branchCode: code,
+            branchName: name.slice(0, 120),
+            parentBranchCode: parentCode,
+            active: raw.active !== false,
+            updatedAt: nowIso,
+          });
+        }
+        const added: VaultBranch = {
+          id: branchId,
+          branchCode: code,
+          name,
+          active: raw.active !== false,
+          isExtension: isExt,
+          parentBranchCode: parentCode,
+        };
         knownBranches.push(added);
         existingCodes.add(code);
         importedBranches++;
