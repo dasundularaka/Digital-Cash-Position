@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowRightLeft,
   ArrowUpRight,
+  Briefcase,
   Building2,
   CheckCircle2,
   Clock,
@@ -12,6 +13,7 @@ import {
   Printer,
   Settings2,
   ThumbsUp,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -19,6 +21,8 @@ import {
   DailyBalanceRecord,
   ExtensionBranchBalance,
   FourBookCounts,
+  TellerCashBag,
+  TellerCashBagGroup,
   VaultBookType,
   VaultBranch,
   VaultMovement,
@@ -27,17 +31,22 @@ import {
 import {
   calculateBookTotalLkr,
   calculateFourBooksTotalLkr,
+  computeTellerCashBagSummary,
   createEmptyFourBookCounts,
   formatFirestoreTimestamp,
   formatLkr,
   formatPieces,
   getBookMeta,
   normalizeFourBookCounts,
+  normalizeTellerNumber,
   VAULT_BOOKS,
 } from '../../utils/vaultMath';
 import { DenominationMatrixInput } from './DenominationMatrixInput';
 import {
   approveExtensionBranchBalance,
+  deleteSameDayTellerCashBag,
+  issueTellerCashBags,
+  lodgeTellerCashBag,
   recommendExtensionBranchBalance,
   rejectExtensionBranchBalance,
   saveBranchOpeningBalance,
@@ -52,6 +61,7 @@ interface CashPositionOverviewProps {
   parentMainBranch?: VaultBranch | null;
   linkedExtensions?: VaultBranch[];
   extensionBalances?: ExtensionBranchBalance[];
+  tellerCashBags?: TellerCashBag[];
   selectedDate: string;
   openingSourceLabel: string;
   openingBooks: FourBookCounts;
@@ -72,6 +82,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   parentMainBranch,
   linkedExtensions = [],
   extensionBalances = [],
+  tellerCashBags = [],
   selectedDate,
   openingSourceLabel,
   openingBooks,
@@ -102,6 +113,14 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const [extActionBusyId, setExtActionBusyId] = useState<string | null>(null);
   const [extRejectingId, setExtRejectingId] = useState<string | null>(null);
   const [extRejectReason, setExtRejectReason] = useState('');
+
+  // Teller Cash Bags (Non-Denominated) State
+  const [bagTellerNo, setBagTellerNo] = useState('');
+  const [bagAmountInput, setBagAmountInput] = useState('');
+  const [bagRemarks, setBagRemarks] = useState('');
+  const [savingBag, setSavingBag] = useState(false);
+  const [bagError, setBagError] = useState<string | null>(null);
+  const [bagBusyTellerKey, setBagBusyTellerKey] = useState<string | null>(null);
 
   const grandOpening = reconciliations.reduce((s, r) => s + r.openingTotalLkr, 0);
   const grandIssued = reconciliations.reduce((s, r) => s + r.issuedTotalLkr, 0);
@@ -176,6 +195,88 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
     (user.role === 'USER' || actorIsSuperAdmin) && !isClosed;
   const canRecommendExt = user.role === 'SUPERVISOR' || actorIsSuperAdmin;
   const canApproveExt = user.role === 'MANAGER' || actorIsSuperAdmin;
+
+  const bagSummary = useMemo(
+    () => computeTellerCashBagSummary(tellerCashBags, selectedDate),
+    [tellerCashBags, selectedDate]
+  );
+
+  const normalizedDraftTeller = normalizeTellerNumber(bagTellerNo);
+  const existingDraftTellerGroup = normalizedDraftTeller
+    ? bagSummary.heldGroups.find((g) => g.tellerKey === normalizedDraftTeller) || null
+    : null;
+  const parsedDraftBagAmount = Number(bagAmountInput);
+  const totalVaultWithBagsLkr = grandExpected + bagSummary.heldClosingLkr;
+
+  const canOperateTellerBags = !isClosed;
+
+  const handleLodgeBag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBagError(null);
+    const teller = normalizeTellerNumber(bagTellerNo);
+    const amt = Number(bagAmountInput);
+    if (!teller) {
+      setBagError('Enter a valid Teller Number (e.g. T-01).');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setBagError('Enter a valid cash bag amount greater than LKR 0.00.');
+      return;
+    }
+    setSavingBag(true);
+    try {
+      await lodgeTellerCashBag({
+        actor: user,
+        branchCode,
+        branchName,
+        tellerNumber: teller,
+        amountLkr: amt,
+        lodgeDate: selectedDate,
+        remarks: bagRemarks,
+      });
+      setBagTellerNo('');
+      setBagAmountInput('');
+      setBagRemarks('');
+    } catch (err) {
+      setBagError(err instanceof Error ? err.message : 'Failed to lodge teller cash bag.');
+    } finally {
+      setSavingBag(false);
+    }
+  };
+
+  const handleIssueTellerBag = async (group: TellerCashBagGroup) => {
+    setBagError(null);
+    setBagBusyTellerKey(group.tellerKey);
+    try {
+      await issueTellerCashBags({
+        actor: user,
+        branchCode,
+        tellerNumber: group.tellerNumber,
+        bags: group.bags,
+        issuedDate: selectedDate,
+      });
+    } catch (err) {
+      setBagError(err instanceof Error ? err.message : 'Failed to issue teller cash bag.');
+    } finally {
+      setBagBusyTellerKey(null);
+    }
+  };
+
+  const handleDeleteSameDayBag = async (group: TellerCashBagGroup) => {
+    if (!group.canDeleteSameDay || group.bags.length === 0) return;
+    setBagError(null);
+    setBagBusyTellerKey(group.tellerKey);
+    try {
+      await deleteSameDayTellerCashBag({
+        actor: user,
+        bag: group.bags[0],
+      });
+    } catch (err) {
+      setBagError(err instanceof Error ? err.message : 'Failed to remove cash bag entry.');
+    } finally {
+      setBagBusyTellerKey(null);
+    }
+  };
 
   const reviewableCount =
     user.role === 'SUPERVISOR'
@@ -430,12 +531,279 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {isExtensionView ? 'Extension Closing / Physical Balance' : 'Main Vault Closing / Physical Balance'}
+            {isExtensionView ? 'Extension Closing / Physical Balance' : 'Vault Closing (Books + Cash Bags)'}
           </div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {formatLkr(grandExpected)}
+            {formatLkr(totalVaultWithBagsLkr)}
+          </div>
+          {bagSummary.heldClosingLkr > 0 && (
+            <div className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              Books {formatLkr(grandExpected, false)} + Bags {formatLkr(bagSummary.heldClosingLkr, false)}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Teller Cash Bags (Non-Denominated · Carried Over Daily Until Issued) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/40">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              <span>Teller Cash Bags in Vault ({bagSummary.heldGroups.length})</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Non-denominated teller cash bags sorted A–Z by teller number. Unissued bags carry over automatically to the next day; clicking Issue deducts the bag amount from the vault immediately.
+            </p>
+          </div>
+          <div className="text-left sm:text-right shrink-0">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Held Cash Bags Total</div>
+            <div className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
+              {formatLkr(bagSummary.heldClosingLkr)}
+            </div>
           </div>
         </div>
+
+        {/* Summary Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-950/20 text-xs">
+          <div className="p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Carried Over (Opening)</div>
+            <div className="mt-0.5 font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {formatLkr(bagSummary.openingCarriedOverLkr)}
+            </div>
+          </div>
+          <div className="p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Lodged Today (+)</div>
+            <div className="mt-0.5 font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {formatLkr(bagSummary.lodgedTodayLkr)}
+            </div>
+          </div>
+          <div className="p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Issued Today (-)</div>
+            <div className="mt-0.5 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+              {formatLkr(bagSummary.issuedTodayLkr)}
+            </div>
+          </div>
+          <div className="p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Vault (Books + Bags)</div>
+            <div className="mt-0.5 font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {formatLkr(totalVaultWithBagsLkr)}
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Lodge Form (Teller Number + Value only) */}
+        {canOperateTellerBags && (
+          <form
+            onSubmit={handleLodgeBag}
+            className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 space-y-2.5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Teller Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={bagTellerNo}
+                  onChange={(e) => setBagTellerNo(e.target.value)}
+                  placeholder="e.g. T-01"
+                  maxLength={32}
+                  className="w-full min-h-[38px] px-3 text-xs font-mono uppercase rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Cash Bag Value (LKR)
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  step="0.01"
+                  value={bagAmountInput}
+                  onChange={(e) => setBagAmountInput(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full min-h-[38px] px-3 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={bagRemarks}
+                  onChange={(e) => setBagRemarks(e.target.value)}
+                  placeholder="Seal / bag ref..."
+                  maxLength={300}
+                  className="w-full min-h-[38px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={savingBag}
+                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{savingBag ? 'Adding...' : 'Add Bag'}</span>
+                </button>
+              </div>
+            </div>
+
+            {existingDraftTellerGroup && Number.isFinite(parsedDraftBagAmount) && parsedDraftBagAmount > 0 && (
+              <div className="text-[11px] text-teal-800 dark:text-teal-300">
+                Teller <strong className="font-mono">{existingDraftTellerGroup.tellerNumber}</strong> currently holds{' '}
+                <strong className="font-mono">{formatLkr(existingDraftTellerGroup.totalAmountLkr)}</strong> (last lodge{' '}
+                <span className="font-mono">{existingDraftTellerGroup.lastLodgeDate}</span>). Adding{' '}
+                <strong className="font-mono">{formatLkr(parsedDraftBagAmount)}</strong> brings total held to{' '}
+                <strong className="font-mono">
+                  {formatLkr(existingDraftTellerGroup.totalAmountLkr + parsedDraftBagAmount)}
+                </strong>
+                .
+              </div>
+            )}
+
+            {bagError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                {bagError}
+              </div>
+            )}
+          </form>
+        )}
+
+        {/* Teller-Wise (A-Z) Held Cash Bags Table */}
+        {bagSummary.heldGroups.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            No teller cash bags are currently held in the vault for {selectedDate}.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/40 dark:bg-slate-950/20">
+                  <th className="py-2.5 px-4">Teller Number (A–Z)</th>
+                  <th className="py-2.5 px-3">Last Lodge Date</th>
+                  <th className="py-2.5 px-3">Carry-Over / Today</th>
+                  <th className="py-2.5 px-3 text-right">Cash Bag Amount (LKR)</th>
+                  <th className="py-2.5 px-4 text-right">Vault Issue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {bagSummary.heldGroups.map((group) => {
+                  const isBusy = bagBusyTellerKey === group.tellerKey;
+                  return (
+                    <tr key={group.tellerKey} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                        {group.tellerNumber}
+                      </td>
+                      <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {group.lastLodgeDate}
+                      </td>
+                      <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400">
+                        {group.carriedOverAmountLkr > 0 && group.lodgedTodayAmountLkr > 0 ? (
+                          <span>
+                            Carried {formatLkr(group.carriedOverAmountLkr, false)} + Today{' '}
+                            {formatLkr(group.lodgedTodayAmountLkr, false)}
+                          </span>
+                        ) : group.carriedOverAmountLkr > 0 ? (
+                          <span className="text-amber-700 dark:text-amber-400 font-medium">
+                            Carried Over
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                            Lodged Today
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                        {formatLkr(group.totalAmountLkr)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {group.canDeleteSameDay && canOperateTellerBags && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDeleteSameDayBag(group)}
+                              title="Remove same-day entry"
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!canOperateTellerBags || isBusy}
+                            onClick={() => handleIssueTellerBag(group)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            <span>{isBusy ? 'Issuing...' : 'Issue'}</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950/40 font-mono tabular-nums font-bold">
+                  <td colSpan={3} className="py-2.5 px-4 font-sans text-slate-900 dark:text-white">
+                    Total Held Teller Cash Bags ({bagSummary.heldGroups.length} Teller{bagSummary.heldGroups.length === 1 ? '' : 's'})
+                  </td>
+                  <td className="py-2.5 px-3 text-right text-teal-700 dark:text-teal-400 whitespace-nowrap">
+                    {formatLkr(bagSummary.heldClosingLkr)}
+                  </td>
+                  <td className="py-2.5 px-4" />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+
+        {/* Issued Today Log (automatically deducted from vault on selectedDate) */}
+        {bagSummary.issuedTodayGroups.length > 0 && (
+          <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/20 px-4 py-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              <span>Issued Out From Vault Today ({selectedDate})</span>
+              <span className="font-mono text-amber-700 dark:text-amber-400">
+                Total Out: {formatLkr(bagSummary.issuedTodayLkr)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {bagSummary.issuedTodayGroups.map((group) => {
+                const lastBag = group.bags[group.bags.length - 1];
+                return (
+                  <div
+                    key={group.tellerKey}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-slate-900 dark:text-white truncate">
+                        {group.tellerNumber}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Last Lodge: <span className="font-mono">{group.lastLodgeDate}</span>
+                        {lastBag?.issuedByName ? ` · Out by ${lastBag.issuedByName}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono font-bold text-amber-700 dark:text-amber-400">
+                        -{formatLkr(group.totalAmountLkr)}
+                      </div>
+                      <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        Issued Out
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Direct Extension Branch Balance Authorization Status Card (when switched into an extension branch) */}

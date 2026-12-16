@@ -200,6 +200,36 @@
         "varianceTotalLkr", "createdAt", "updatedAt"
       ]
     },
+    "TellerCashBag": {
+      "title": "Teller Cash Bag",
+      "description": "Non-denominated teller cash bag held in branch vault and carried over daily until issued",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "tellerNumber": { "type": "string", "maxLength": 32 },
+        "amountLkr": { "type": "number" },
+        "lodgeDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "remarks": { "type": ["string", "null"], "maxLength": 300 },
+        "status": { "type": "string", "enum": ["HELD", "ISSUED"] },
+        "issuedDate": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "lodgedByUid": { "type": "string", "maxLength": 128 },
+        "lodgedByName": { "type": "string", "maxLength": 120 },
+        "lodgedByEmployeeId": { "type": "string", "maxLength": 40 },
+        "issuedByUid": { "type": ["string", "null"], "maxLength": 128 },
+        "issuedByName": { "type": ["string", "null"], "maxLength": 120 },
+        "issuedByEmployeeId": { "type": ["string", "null"], "maxLength": 40 },
+        "issuedAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "branchCode", "branchName", "tellerNumber", "amountLkr",
+        "lodgeDate", "status", "lodgedByUid", "lodgedByName", "lodgedByEmployeeId",
+        "createdAt", "updatedAt"
+      ]
+    },
     "VaultAuditLog": {
       "title": "Immutable Vault Audit Log",
       "description": "Append-only security and transaction audit trail recording actor details, acted-as role, and server timestamp",
@@ -252,6 +282,10 @@
     "/daily_balances/{balanceId}": {
       "schema": { "$ref": "#/entities/DailyBalance" },
       "description": "End-of-day vault balancing, physical counts, variances, recommendation, and Manager lock status keyed by branchCode_date"
+    },
+    "/teller_cash_bags/{bagId}": {
+      "schema": { "$ref": "#/entities/TellerCashBag" },
+      "description": "Non-denominated teller cash bags lodged into the branch vault and carried over daily until issued"
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/VaultAuditLog" },

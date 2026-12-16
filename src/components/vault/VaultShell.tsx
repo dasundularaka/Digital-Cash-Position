@@ -24,6 +24,7 @@ import {
   DailyBalanceRecord,
   ExtensionBranchBalance,
   FourBookCounts,
+  TellerCashBag,
   VaultBranch,
   VaultMovement,
   VaultRole,
@@ -36,6 +37,7 @@ import {
   subscribeToExtensionBalance,
   subscribeToExtensionBalancesForParent,
   subscribeToOpeningBalance,
+  subscribeToTellerCashBags,
 } from '../../services/vaultService';
 import {
   aggregateApprovedMovementsByBook,
@@ -107,6 +109,7 @@ export const VaultShell: React.FC = () => {
   const [movements, setMovements] = useState<VaultMovement[]>([]);
   const [dailyBalance, setDailyBalance] = useState<DailyBalanceRecord | null>(null);
   const [extensionBalances, setExtensionBalances] = useState<ExtensionBranchBalance[]>([]);
+  const [tellerCashBags, setTellerCashBags] = useState<TellerCashBag[]>([]);
   const [openingBooks, setOpeningBooks] = useState<FourBookCounts>(createEmptyFourBookCounts);
   const [openingSourceLabel, setOpeningSourceLabel] = useState<string>('Loading opening balance...');
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -286,6 +289,15 @@ export const VaultShell: React.FC = () => {
     const unsubOpening = subscribeToOpeningBalance(activeBranchCode, () => {
       setOpeningNonce((n) => n + 1);
     });
+    const unsubTellerBags = activeBranchCode
+      ? subscribeToTellerCashBags(
+          activeBranchCode,
+          setTellerCashBags,
+          (err) => setSyncError(err)
+        )
+      : () => {
+          setTellerCashBags([]);
+        };
 
     let unsubExtensions: () => void = () => {};
     if (isCurrentBranchExtension && activeBranchCode) {
@@ -310,6 +322,7 @@ export const VaultShell: React.FC = () => {
       unsubMovements();
       unsubBalance();
       unsubOpening();
+      unsubTellerBags();
       unsubExtensions();
     };
   }, [
@@ -805,6 +818,7 @@ export const VaultShell: React.FC = () => {
                   parentMainBranch={parentMainBranch}
                   linkedExtensions={linkedExtensions}
                   extensionBalances={extensionBalances}
+                  tellerCashBags={tellerCashBags}
                   selectedDate={selectedDate}
                   openingSourceLabel={openingSourceLabel}
                   openingBooks={effectiveOpeningBooks}
@@ -846,6 +860,7 @@ export const VaultShell: React.FC = () => {
                   parentMainBranch={parentMainBranch}
                   linkedExtensions={linkedExtensions}
                   extensionBalances={extensionBalances}
+                  tellerCashBags={tellerCashBags}
                   selectedDate={selectedDate}
                   openingSourceLabel={openingSourceLabel}
                   openingBooks={effectiveOpeningBooks}

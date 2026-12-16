@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, firebaseConfig, getProjectFirestore } from '../firebase/config';
@@ -29,6 +30,7 @@ import {
   ExtensionBranchBalance,
   FourBookCounts,
   MovementDirection,
+  TellerCashBag,
   VaultAuditLog,
   VaultBookType,
   VaultBranch,
@@ -47,6 +49,7 @@ import {
   getTodayDateStr,
   normalizeDenominationCounts,
   normalizeFourBookCounts,
+  normalizeTellerNumber,
 } from '../utils/vaultMath';
 import { sanitizeFirestoreData } from '../utils/firestoreUtils';
 import { showIslandError, showIslandSuccess, showIslandWarning } from '../utils/dynamicIslandBus';
@@ -412,6 +415,37 @@ export function subscribeToOpeningBalance(
       onChange();
     },
     () => {}
+  );
+}
+
+export function subscribeToTellerCashBags(
+  branchCode: string,
+  onData: (bags: TellerCashBag[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!branchCode) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'teller_cash_bags'),
+    where('branchCode', '==', branchCode),
+    limit(300)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as TellerCashBag);
+      onData(list);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(
+        err,
+        'Failed to sync teller cash bags.',
+        'Teller Cash Bags'
+      );
+      onError?.(msg);
+    }
   );
 }
 
@@ -1252,6 +1286,169 @@ export async function rejectExtensionBranchBalance(params: {
     );
     showIslandError(msg, 'Rejection Failed');
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function lodgeTellerCashBag(params: {
+  actor: VaultUserProfile;
+  branchCode: string;
+  branchName: string;
+  tellerNumber: string;
+  amountLkr: number;
+  lodgeDate: string;
+  remarks?: string;
+}): Promise<TellerCashBag> {
+  const cleanBranchCode = normalizeBranchCode(params.branchCode).slice(0, 24);
+  if (!cleanBranchCode) {
+    throw new Error('Select a valid branch before adding a teller cash bag.');
+  }
+
+  const cleanTeller = normalizeTellerNumber(params.tellerNumber);
+  if (!cleanTeller) {
+    throw new Error('Teller Number is required.');
+  }
+
+  const amount = Math.round(Number(params.amountLkr) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Cash bag amount must be greater than LKR 0.00.');
+  }
+
+  const id = makeDocId('bag');
+  const bag: TellerCashBag = {
+    id,
+    branchCode: cleanBranchCode,
+    branchName: (params.branchName || cleanBranchCode).trim().slice(0, 120),
+    tellerNumber: cleanTeller,
+    amountLkr: amount,
+    lodgeDate: params.lodgeDate,
+    remarks: params.remarks?.trim().slice(0, 300) || null,
+    status: 'HELD',
+    issuedDate: null,
+    lodgedByUid: params.actor.uid.slice(0, 128),
+    lodgedByName: (params.actor.fullName || 'Vault Officer').trim().slice(0, 120),
+    lodgedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    issuedByUid: null,
+    issuedByName: null,
+    issuedByEmployeeId: null,
+    issuedAt: null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'teller_cash_bags', id), sanitizeFirestoreData(bag));
+    await appendVaultAuditLog({
+      branchCode: cleanBranchCode,
+      date: params.lodgeDate,
+      action: 'TELLER_BAG_LODGED',
+      actor: params.actor,
+      targetType: 'teller_cash_bag',
+      targetId: id,
+      summary: `Lodged cash bag for Teller ${cleanTeller} (${formatLkrSimple(amount)}) into vault`,
+      amountLkr: amount,
+    });
+    showIslandSuccess(
+      `Teller ${cleanTeller} cash bag (${formatLkrSimple(amount)}) added to vault.`,
+      'Teller Cash Bag Lodged'
+    );
+    return bag;
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Could not lodge teller cash bag.',
+      'Teller Cash Bag'
+    );
+    showIslandError(msg, 'Cash Bag Save Failed');
+    console.error(`Firestore Error on teller_cash_bags/${id}:`, error);
+    throw new Error(msg);
+  }
+}
+
+export async function issueTellerCashBags(params: {
+  actor: VaultUserProfile;
+  branchCode: string;
+  tellerNumber: string;
+  bags: TellerCashBag[];
+  issuedDate: string;
+}): Promise<void> {
+  const cleanBranchCode = normalizeBranchCode(params.branchCode).slice(0, 24);
+  const activeBags = params.bags.filter((b) => b.status === 'HELD');
+  if (!cleanBranchCode || activeBags.length === 0) {
+    throw new Error('No held cash bags found to issue for this teller.');
+  }
+
+  const totalIssued = activeBags.reduce((sum, b) => sum + Number(b.amountLkr || 0), 0);
+
+  try {
+    const batch = writeBatch(db);
+    for (const bag of activeBags) {
+      batch.update(doc(db, 'teller_cash_bags', bag.id), {
+        status: 'ISSUED',
+        issuedDate: params.issuedDate,
+        issuedByUid: params.actor.uid.slice(0, 128),
+        issuedByName: (params.actor.fullName || 'Vault Officer').trim().slice(0, 120),
+        issuedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+        issuedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    await appendVaultAuditLog({
+      branchCode: cleanBranchCode,
+      date: params.issuedDate,
+      action: 'TELLER_BAG_ISSUED',
+      actor: params.actor,
+      targetType: 'teller_cash_bag',
+      targetId: activeBags[0].id,
+      summary: `Issued Teller ${params.tellerNumber} cash bag(s) (${formatLkrSimple(totalIssued)}) out from vault`,
+      amountLkr: totalIssued,
+    });
+
+    showIslandSuccess(
+      `Issued Teller ${params.tellerNumber} cash bag (${formatLkrSimple(totalIssued)}) out from vault.`,
+      'Teller Cash Bag Issued'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Could not issue teller cash bag.',
+      'Issue Cash Bag'
+    );
+    showIslandError(msg, 'Issue Failed');
+    console.error(`Firestore Error issuing teller_cash_bags for ${params.tellerNumber}:`, error);
+    throw new Error(msg);
+  }
+}
+
+export async function deleteSameDayTellerCashBag(params: {
+  actor: VaultUserProfile;
+  bag: TellerCashBag;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'teller_cash_bags', params.bag.id));
+    await appendVaultAuditLog({
+      branchCode: params.bag.branchCode,
+      date: params.bag.lodgeDate,
+      action: 'TELLER_BAG_REMOVED',
+      actor: params.actor,
+      targetType: 'teller_cash_bag',
+      targetId: params.bag.id,
+      summary: `Removed same-day cash bag entry for Teller ${params.bag.tellerNumber} (${formatLkrSimple(params.bag.amountLkr)})`,
+      amountLkr: params.bag.amountLkr,
+    });
+    showIslandWarning(
+      `Removed cash bag entry for Teller ${params.bag.tellerNumber}.`,
+      'Cash Bag Removed'
+    );
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Could not remove cash bag entry.',
+      'Remove Cash Bag'
+    );
+    showIslandError(msg, 'Remove Failed');
+    throw new Error(msg);
   }
 }
 

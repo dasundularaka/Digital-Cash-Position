@@ -11,11 +11,13 @@ import {
   DailyBalanceRecord,
   ExtensionBranchBalance,
   FourBookCounts,
+  TellerCashBag,
   VaultBranch,
   VaultMovement,
   VaultUserProfile,
 } from '../../types/vault';
 import {
+  computeTellerCashBagSummary,
   formatFirestoreTimestamp,
   formatLkr,
   formatPieces,
@@ -32,6 +34,7 @@ interface PrintEodRegisterViewProps {
   parentMainBranch?: VaultBranch | null;
   linkedExtensions?: VaultBranch[];
   extensionBalances?: ExtensionBranchBalance[];
+  tellerCashBags?: TellerCashBag[];
   selectedDate: string;
   openingSourceLabel: string;
   openingBooks: FourBookCounts;
@@ -53,6 +56,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   parentMainBranch,
   linkedExtensions = [],
   extensionBalances = [],
+  tellerCashBags = [],
   selectedDate,
   openingSourceLabel,
   openingBooks,
@@ -88,6 +92,19 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   const grandLodged = reconciliations.reduce((s, r) => s + r.lodgedTotalLkr, 0);
   const grandClosing = reconciliations.reduce((s, r) => s + r.expectedTotalLkr, 0);
   const grandNetMovement = grandLodged - grandIssued;
+
+  const bagSummary = useMemo(
+    () => computeTellerCashBagSummary(tellerCashBags, selectedDate),
+    [tellerCashBags, selectedDate]
+  );
+  const hasTellerBagActivity =
+    bagSummary.heldClosingLkr > 0 ||
+    bagSummary.openingCarriedOverLkr > 0 ||
+    bagSummary.lodgedTodayLkr > 0 ||
+    bagSummary.issuedTodayLkr > 0 ||
+    bagSummary.heldGroups.length > 0 ||
+    bagSummary.issuedTodayGroups.length > 0;
+  const totalVaultWithBags = grandClosing + bagSummary.heldClosingLkr;
 
   const isExtensionView = Boolean(activeBranch?.isExtension && activeBranch?.parentBranchCode);
   const authorizedExtTotal = extensionBalances
@@ -436,6 +453,41 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                     {formatLkr(grandClosing)}
                   </td>
                 </tr>
+                {hasTellerBagActivity && (
+                  <>
+                    <tr className="border-t border-slate-300 bg-slate-50 font-mono tabular-nums text-slate-900">
+                      <td className="py-2 px-3 font-sans font-semibold">
+                        Teller Cash Bags Held (Unissued · {bagSummary.heldGroups.length} teller
+                        {bagSummary.heldGroups.length === 1 ? '' : 's'})
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {formatLkr(bagSummary.openingCarriedOverLkr)}
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap text-emerald-800">
+                        {formatLkr(bagSummary.lodgedTodayLkr)}
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap text-amber-800">
+                        {formatLkr(bagSummary.issuedTodayLkr)}
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {bagSummary.lodgedTodayLkr - bagSummary.issuedTodayLkr > 0
+                          ? `+${formatLkr(bagSummary.lodgedTodayLkr - bagSummary.issuedTodayLkr)}`
+                          : formatLkr(bagSummary.lodgedTodayLkr - bagSummary.issuedTodayLkr)}
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap font-bold">
+                        {formatLkr(bagSummary.heldClosingLkr)}
+                      </td>
+                    </tr>
+                    <tr className="border-t-2 border-slate-900 bg-slate-200/70 font-mono tabular-nums font-extrabold text-slate-950">
+                      <td colSpan={5} className="py-2.5 px-3 font-sans">
+                        Total Vault Cash (4 Denominated Books + Held Teller Cash Bags)
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap text-sm">
+                        {formatLkr(totalVaultWithBags)}
+                      </td>
+                    </tr>
+                  </>
+                )}
               </tfoot>
             </table>
           </div>
@@ -446,6 +498,90 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Teller Cash Bags Schedule (A-Z by Teller Number) */}
+        {hasTellerBagActivity && (
+          <div className="print-avoid-break space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                Teller Cash Bags Schedule (A–Z by Teller Number)
+              </h2>
+              <span className="text-[11px] text-slate-600">
+                Non-denominated teller bags · Unissued bags carry over automatically
+              </span>
+            </div>
+
+            <div className="border border-slate-400 rounded-md overflow-hidden">
+              <table className="w-full text-[10px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-300 bg-slate-100 text-slate-700">
+                    <th className="py-1.5 px-2.5 text-left">Teller Number (A–Z)</th>
+                    <th className="py-1.5 px-2 text-left">Last Lodge Date</th>
+                    <th className="py-1.5 px-2 text-right">Carried Over</th>
+                    <th className="py-1.5 px-2 text-right">Lodged Today</th>
+                    <th className="py-1.5 px-2 text-left">Status</th>
+                    <th className="py-1.5 px-2.5 text-right">Amount Held (LKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {bagSummary.heldGroups.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-2.5 px-2.5 text-center text-slate-500">
+                        No unissued teller cash bags remaining in vault at closing on {selectedDate}.
+                      </td>
+                    </tr>
+                  ) : (
+                    bagSummary.heldGroups.map((group) => (
+                      <tr key={group.tellerKey}>
+                        <td className="py-1.5 px-2.5 font-mono font-bold whitespace-nowrap">
+                          {group.tellerNumber}
+                        </td>
+                        <td className="py-1.5 px-2 font-mono whitespace-nowrap">
+                          {group.lastLodgeDate}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          {formatLkr(group.carriedOverAmountLkr)}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums whitespace-nowrap text-emerald-800">
+                          {formatLkr(group.lodgedTodayAmountLkr)}
+                        </td>
+                        <td className="py-1.5 px-2 whitespace-nowrap font-semibold">
+                          HELD (Carry Over)
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold whitespace-nowrap">
+                          {formatLkr(group.totalAmountLkr)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-900 bg-slate-100 font-mono tabular-nums font-extrabold text-slate-950">
+                    <td colSpan={5} className="py-2 px-2.5 font-sans text-right">
+                      Total Held Teller Cash Bags Carried Over
+                    </td>
+                    <td className="py-2 px-2.5 text-right whitespace-nowrap text-xs">
+                      {formatLkr(bagSummary.heldClosingLkr)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {bagSummary.issuedTodayGroups.length > 0 && (
+              <div className="px-3 py-2 border border-slate-300 rounded bg-slate-50 text-[10px] text-slate-800">
+                <strong>Issued Out From Vault Today ({selectedDate}):</strong>{' '}
+                {bagSummary.issuedTodayGroups
+                  .map(
+                    (g) =>
+                      `${g.tellerNumber} (${formatLkr(g.totalAmountLkr)}, Last Lodge ${g.lastLodgeDate})`
+                  )
+                  .join(' · ')}{' '}
+                — <strong>Total Issued: {formatLkr(bagSummary.issuedTodayLkr)}</strong>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Maintained Extension Branches Balance Schedule (Main Branch Only) */}
         {!isExtensionView && linkedExtensions.length > 0 && (
@@ -522,10 +658,12 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                   </tr>
                   <tr className="border-t-2 border-slate-900 bg-slate-100 font-mono tabular-nums font-extrabold text-slate-950">
                     <td colSpan={4} className="py-2 px-2.5 font-sans text-right">
-                      Consolidated Closing Cash (Main Branch + Authorized Extensions)
+                      {hasTellerBagActivity
+                        ? 'Consolidated Closing Cash (Main Vault Books + Teller Bags + Authorized Extensions)'
+                        : 'Consolidated Closing Cash (Main Branch + Authorized Extensions)'}
                     </td>
                     <td className="py-2 px-2.5 text-right whitespace-nowrap text-xs">
-                      {formatLkr(grandClosing + authorizedExtTotal)}
+                      {formatLkr(totalVaultWithBags + authorizedExtTotal)}
                     </td>
                   </tr>
                 </tfoot>

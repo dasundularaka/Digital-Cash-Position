@@ -4,6 +4,9 @@ import {
   CoinPackConfigMap,
   DenominationCounts,
   FourBookCounts,
+  TellerCashBag,
+  TellerCashBagGroup,
+  TellerCashBagSummary,
   VaultBookType,
   VaultMovement,
   VaultRole,
@@ -431,4 +434,113 @@ export function formatFirestoreTimestamp(ts: unknown): string {
     return '—';
   }
   return '—';
+}
+
+export function normalizeTellerNumber(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+    .slice(0, 32);
+}
+
+export function computeTellerCashBagSummary(
+  bags: TellerCashBag[],
+  selectedDate: string
+): TellerCashBagSummary {
+  const heldByTeller = new Map<string, TellerCashBag[]>();
+  const issuedTodayByTeller = new Map<string, TellerCashBag[]>();
+
+  let openingCarriedOverLkr = 0;
+  let lodgedTodayLkr = 0;
+  let issuedTodayLkr = 0;
+  let heldClosingLkr = 0;
+
+  for (const bag of bags) {
+    if (!bag || !bag.lodgeDate || bag.lodgeDate > selectedDate) continue;
+    const amt = Number(bag.amountLkr || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+
+    const isHeldAsOfDate =
+      bag.status === 'HELD' || (Boolean(bag.issuedDate) && String(bag.issuedDate) > selectedDate);
+    const isIssuedOnDate = bag.status === 'ISSUED' && bag.issuedDate === selectedDate;
+    const isLodgedBeforeDate = bag.lodgeDate < selectedDate;
+    const isLodgedOnDate = bag.lodgeDate === selectedDate;
+
+    if (isLodgedBeforeDate && (bag.status === 'HELD' || (Boolean(bag.issuedDate) && String(bag.issuedDate) >= selectedDate))) {
+      openingCarriedOverLkr += amt;
+    }
+    if (isLodgedOnDate) {
+      lodgedTodayLkr += amt;
+    }
+    if (isIssuedOnDate) {
+      issuedTodayLkr += amt;
+      const key = normalizeTellerNumber(bag.tellerNumber);
+      const list = issuedTodayByTeller.get(key) || [];
+      list.push(bag);
+      issuedTodayByTeller.set(key, list);
+    }
+    if (isHeldAsOfDate) {
+      heldClosingLkr += amt;
+      const key = normalizeTellerNumber(bag.tellerNumber);
+      const list = heldByTeller.get(key) || [];
+      list.push(bag);
+      heldByTeller.set(key, list);
+    }
+  }
+
+  const buildGroups = (map: Map<string, TellerCashBag[]>): TellerCashBagGroup[] =>
+    Array.from(map.entries())
+      .map(([tellerKey, groupBags]) => {
+        let totalAmountLkr = 0;
+        let carriedOverAmountLkr = 0;
+        let lodgedTodayAmountLkr = 0;
+        let lastLodgeDate = '';
+        let displayLabel = groupBags[0]?.tellerNumber || tellerKey;
+
+        for (const b of groupBags) {
+          const amt = Number(b.amountLkr || 0);
+          totalAmountLkr += amt;
+          if (b.lodgeDate < selectedDate) {
+            carriedOverAmountLkr += amt;
+          } else if (b.lodgeDate === selectedDate) {
+            lodgedTodayAmountLkr += amt;
+          }
+          if (!lastLodgeDate || b.lodgeDate >= lastLodgeDate) {
+            lastLodgeDate = b.lodgeDate;
+            displayLabel = b.tellerNumber || displayLabel;
+          }
+        }
+
+        const canDeleteSameDay =
+          groupBags.length === 1 &&
+          groupBags[0].status === 'HELD' &&
+          groupBags[0].lodgeDate === selectedDate;
+
+        return {
+          tellerKey,
+          tellerNumber: displayLabel,
+          totalAmountLkr,
+          lastLodgeDate,
+          carriedOverAmountLkr,
+          lodgedTodayAmountLkr,
+          bags: [...groupBags].sort((a, b) => a.lodgeDate.localeCompare(b.lodgeDate)),
+          canDeleteSameDay,
+        };
+      })
+      .sort((a, b) =>
+        a.tellerNumber.localeCompare(b.tellerNumber, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        })
+      );
+
+  return {
+    heldGroups: buildGroups(heldByTeller),
+    issuedTodayGroups: buildGroups(issuedTodayByTeller),
+    openingCarriedOverLkr,
+    lodgedTodayLkr,
+    issuedTodayLkr,
+    heldClosingLkr,
+  };
 }

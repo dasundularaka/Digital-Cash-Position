@@ -114,6 +114,15 @@ service cloud.firestore {
       );
     }
 
+    function isVaultOperatorForBranch(branchCode) {
+      return isSuperAdmin() || (
+        canAccessBranch(branchCode) && myVaultRole() in [
+          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'MAKER', 'CHECKER',
+          'user', 'supervisor', 'manager', 'admin', 'maker', 'checker', 'employee', 'staff'
+        ]
+      );
+    }
+
     function isProtectedSuperAdminTarget(data) {
       return isSuperAdminRoleValue(data.get('role', ''))
         || (data.get('email', '') is string && data.get('email', '').lower() == 'dasundularaka@gmail.com');
@@ -520,6 +529,39 @@ service cloud.firestore {
         && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 500
         && (!('amountLkr' in data) || data.amountLkr == null || (data.amountLkr is int || data.amountLkr is float))
         && data.createdAt == request.time;
+    }
+
+    function isValidTellerCashBag(data) {
+      return data.keys().hasAll([
+          'id', 'branchCode', 'branchName', 'tellerNumber', 'amountLkr',
+          'lodgeDate', 'status', 'lodgedByUid', 'lodgedByName', 'lodgedByEmployeeId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'branchName', 'tellerNumber', 'amountLkr',
+          'lodgeDate', 'remarks', 'status', 'issuedDate',
+          'lodgedByUid', 'lodgedByName', 'lodgedByEmployeeId',
+          'issuedByUid', 'issuedByName', 'issuedByEmployeeId', 'issuedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidBranchCode(data.branchCode)
+        && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
+        && data.tellerNumber is string && data.tellerNumber.size() > 0 && data.tellerNumber.size() <= 32
+        && (data.amountLkr is int || data.amountLkr is float) && data.amountLkr > 0 && data.amountLkr <= 100000000000
+        && isValidDateStr(data.lodgeDate)
+        && (!('remarks' in data) || data.remarks == null || (data.remarks is string && data.remarks.size() <= 300))
+        && data.status in ['HELD', 'ISSUED']
+        && (!('issuedDate' in data) || data.issuedDate == null || isValidDateStr(data.issuedDate))
+        && data.lodgedByUid is string && data.lodgedByUid.size() > 0 && data.lodgedByUid.size() <= 128
+        && data.lodgedByName is string && data.lodgedByName.size() > 0 && data.lodgedByName.size() <= 120
+        && data.lodgedByEmployeeId is string && data.lodgedByEmployeeId.size() > 0 && data.lodgedByEmployeeId.size() <= 40
+        && (!('issuedByUid' in data) || data.issuedByUid == null || (data.issuedByUid is string && data.issuedByUid.size() <= 128))
+        && (!('issuedByName' in data) || data.issuedByName == null || (data.issuedByName is string && data.issuedByName.size() <= 120))
+        && (!('issuedByEmployeeId' in data) || data.issuedByEmployeeId == null || (data.issuedByEmployeeId is string && data.issuedByEmployeeId.size() <= 40))
+        && (!('issuedAt' in data) || data.issuedAt == null || data.issuedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // ---------------- Collection Rules ----------------
@@ -1073,6 +1115,57 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    // Non-denominated Teller Cash Bags (Held & Carried Over Daily Until Issued Out from Vault)
+    match /teller_cash_bags/{bagId} {
+      allow get: if isValidId(bagId) && (isVaultAdmin() || (resource != null && canAccessBranch(existing().branchCode)));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+
+      allow create: if isSignedIn()
+        && isValidId(bagId)
+        && isValidTellerCashBag(incoming())
+        && incoming().id == bagId
+        && isVaultOperatorForBranch(incoming().branchCode)
+        && !isDayClosed(incoming().branchCode, incoming().lodgeDate)
+        && incoming().status == 'HELD'
+        && incoming().lodgedByUid == request.auth.uid
+        && incoming().get('issuedDate', null) == null
+        && incoming().get('issuedByUid', null) == null
+        && incoming().get('issuedByName', null) == null
+        && incoming().get('issuedByEmployeeId', null) == null
+        && incoming().get('issuedAt', null) == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(bagId)
+        && isValidTellerCashBag(incoming())
+        && existing().status == 'HELD'
+        && incoming().id == existing().id
+        && incoming().branchCode == existing().branchCode
+        && incoming().tellerNumber == existing().tellerNumber
+        && incoming().amountLkr == existing().amountLkr
+        && incoming().lodgeDate == existing().lodgeDate
+        && incoming().lodgedByUid == existing().lodgedByUid
+        && incoming().createdAt == existing().createdAt
+        && isVaultOperatorForBranch(existing().branchCode)
+        && incoming().status == 'ISSUED'
+        && isValidDateStr(incoming().issuedDate)
+        && incoming().issuedDate >= existing().lodgeDate
+        && !isDayClosed(existing().branchCode, incoming().issuedDate)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'issuedDate', 'issuedByUid', 'issuedByName', 'issuedByEmployeeId', 'issuedAt', 'updatedAt'
+        ])
+        && incoming().issuedByUid == request.auth.uid
+        && incoming().issuedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn()
+        && isValidId(bagId)
+        && existing().status == 'HELD'
+        && isVaultOperatorForBranch(existing().branchCode)
+        && !isDayClosed(existing().branchCode, existing().lodgeDate);
     }
 
     // Append-only Audit Trail

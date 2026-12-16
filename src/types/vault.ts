@@ -219,3 +219,46 @@ export interface BookReconciliationSummary {
   physicalTotalLkr: number;
   varianceTotalLkr: number;
 }
+
+export type TellerCashBagStatus = 'HELD' | 'ISSUED';
+
+export interface TellerCashBag {
+  id: string;
+  branchCode: string;
+  branchName: string;
+  tellerNumber: string;
+  amountLkr: number;
+  lodgeDate: string; // YYYY-MM-DD
+  remarks?: string | null;
+  status: TellerCashBagStatus;
+  issuedDate?: string | null; // YYYY-MM-DD
+  lodgedByUid: string;
+  lodgedByName: string;
+  lodgedByEmployeeId: string;
+  issuedByUid?: string | null;
+  issuedByName?: string | null;
+  issuedByEmployeeId?: string | null;
+  issuedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TellerCashBagGroup {
+  tellerKey: string;
+  tellerNumber: string;
+  totalAmountLkr: number;
+  lastLodgeDate: string;
+  carriedOverAmountLkr: number;
+  lodgedTodayAmountLkr: number;
+  bags: TellerCashBag[];
+  canDeleteSameDay: boolean;
+}
+
+export interface TellerCashBagSummary {
+  heldGroups: TellerCashBagGroup[];
+  issuedTodayGroups: TellerCashBagGroup[];
+  openingCarriedOverLkr: number;
+  lodgedTodayLkr: number;
+  issuedTodayLkr: number;
+  heldClosingLkr: number;
+}
