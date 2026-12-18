@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Lock, Send, ShieldAlert } from 'lucide-react';
 import {
-  DenominationCounts,
+  FourBookCounts,
   MovementDirection,
+  TransactionCategory,
   VaultBookType,
   VaultUserProfile,
 } from '../../types/vault';
 import {
   calculateBookTotalLkr,
-  createEmptyDenominationCounts,
+  calculateFourBooksTotalLkr,
+  createEmptyFourBookCounts,
+  DEFAULT_TRANSACTION_CATEGORIES,
   formatLkr,
   getRoleLabel,
   VAULT_BOOKS,
@@ -20,60 +23,87 @@ interface RecordMovementViewProps {
   user: VaultUserProfile;
   selectedDate: string;
   isDayClosed: boolean;
+  categories?: TransactionCategory[];
   onSubmitted: () => void;
 }
-
-const CATEGORIES_BY_DIRECTION: Record<MovementDirection, string[]> = {
-  LODGED: [
-    'Teller EOD Cash Surrender',
-    'CIT Inbound Consignment',
-    'CBSL Currency Remittance In',
-    'ATM Residual Cash Return',
-    'Branch Vault Transfer In',
-    'Mutilated / Soiled Note Receipt',
-  ],
-  ISSUED: [
-    'Teller Opening Till Issue',
-    'Teller Intraday Replenishment',
-    'ATM Cash Replenishment',
-    'CIT Outbound Consignment',
-    'CBSL Unserviceable Remittance Out',
-    'Branch Vault Transfer Out',
-  ],
-};
 
 export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
   user,
   selectedDate,
   isDayClosed,
+  categories = [],
   onSubmitted,
 }) => {
-  const [bookType, setBookType] = useState<VaultBookType>('RUNNING_CASH');
+  const [activeBookTab, setActiveBookTab] = useState<VaultBookType>('RUNNING_CASH');
   const [direction, setDirection] = useState<MovementDirection>('ISSUED');
-  const [category, setCategory] = useState<string>(CATEGORIES_BY_DIRECTION.ISSUED[0]);
+
+  const activeCategoryPool = useMemo(() => {
+    const customActive = categories.filter((c) => c.active !== false && c.name.trim().length > 0);
+    return customActive.length > 0 ? customActive : DEFAULT_TRANSACTION_CATEGORIES;
+  }, [categories]);
+
+  const directionCategories = useMemo(() => {
+    const matched = activeCategoryPool.filter(
+      (c) => c.direction === direction || c.direction === 'BOTH'
+    );
+    if (matched.length > 0) return matched;
+    return DEFAULT_TRANSACTION_CATEGORIES.filter((c) => c.direction === direction);
+  }, [activeCategoryPool, direction]);
+
+  const [category, setCategory] = useState<string>(
+    () => directionCategories[0]?.name || DEFAULT_TRANSACTION_CATEGORIES[0].name
+  );
+  const [remarks, setRemarks] = useState<string>(
+    () => directionCategories[0]?.defaultRemark || DEFAULT_TRANSACTION_CATEGORIES[0].defaultRemark
+  );
   const [referenceNo, setReferenceNo] = useState<string>(
     () => `VLT-${selectedDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`
   );
-  const [counterparty, setCounterparty] = useState<string>('Teller Counter 01');
-  const [remarks, setRemarks] = useState<string>('');
-  const [counts, setCounts] = useState<DenominationCounts>(() =>
-    createEmptyDenominationCounts('RUNNING_CASH')
-  );
+  const [tellerNumber, setTellerNumber] = useState<string>('');
+  const [books, setBooks] = useState<FourBookCounts>(createEmptyFourBookCounts);
   const [submitting, setSubmitting] = useState(false);
-  const [hasInvalidValues, setHasInvalidValues] = useState(false);
+  const [invalidBooks, setInvalidBooks] = useState<Record<VaultBookType, boolean>>({
+    RUNNING_CASH: false,
+    NEW_NOTES: false,
+    COINS: false,
+    SUNDRIES: false,
+  });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const canMake = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isDayClosed;
-  const totalAmount = calculateBookTotalLkr(bookType, counts);
+  // Keep selected category and auto-loaded remark synced when categories load from Firestore or direction changes
+  useEffect(() => {
+    if (directionCategories.length === 0) return;
+    const found = directionCategories.find((c) => c.name === category);
+    if (!found) {
+      setCategory(directionCategories[0].name);
+      setRemarks(directionCategories[0].defaultRemark || '');
+    }
+  }, [directionCategories, category]);
 
-  const handleBookChange = (nextBook: VaultBookType) => {
-    setBookType(nextBook);
-    setCounts(createEmptyDenominationCounts(nextBook));
-  };
+  const canMake = (user.role === 'USER' || user.role === 'SUPER_ADMIN') && !isDayClosed;
+  const totalAmount = calculateFourBooksTotalLkr(books);
+  const hasAnyInvalidValues = Object.values(invalidBooks).some(Boolean);
 
   const handleDirectionChange = (nextDir: MovementDirection) => {
     setDirection(nextDir);
-    setCategory(CATEGORIES_BY_DIRECTION[nextDir][0]);
+    const nextPool = activeCategoryPool.filter(
+      (c) => c.direction === nextDir || c.direction === 'BOTH'
+    );
+    const fallbackPool =
+      nextPool.length > 0
+        ? nextPool
+        : DEFAULT_TRANSACTION_CATEGORIES.filter((c) => c.direction === nextDir);
+    const first = fallbackPool[0];
+    if (first) {
+      setCategory(first.name);
+      setRemarks(first.defaultRemark || '');
+    }
+  };
+
+  const handleCategoryChange = (nextCategoryName: string) => {
+    setCategory(nextCategoryName);
+    const selectedObj = directionCategories.find((c) => c.name === nextCategoryName);
+    setRemarks(selectedObj?.defaultRemark || '');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -89,13 +119,20 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       return;
     }
 
-    if (hasInvalidValues) {
+    if (!tellerNumber.trim()) {
+      setErrorMsg('Please enter a Teller Number.');
+      return;
+    }
+
+    if (hasAnyInvalidValues) {
       setErrorMsg('Each entered LKR value must be an exact multiple of its denomination.');
       return;
     }
 
     if (totalAmount <= 0) {
-      setErrorMsg('Please enter at least one denomination LKR value before submitting.');
+      setErrorMsg(
+        'Please enter at least one denomination LKR value across Running Cash, New Notes, Coins, or Sundries before submitting.'
+      );
       return;
     }
 
@@ -104,17 +141,24 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       await createVaultMovement({
         actor: user,
         date: selectedDate,
-        bookType,
+        books,
         direction,
         category,
         referenceNo,
-        counterparty,
+        counterparty: tellerNumber.trim().toUpperCase(),
         remarks,
-        denominations: counts,
       });
 
-      setCounts(createEmptyDenominationCounts(bookType));
-      setRemarks('');
+      setBooks(createEmptyFourBookCounts());
+      setInvalidBooks({
+        RUNNING_CASH: false,
+        NEW_NOTES: false,
+        COINS: false,
+        SUNDRIES: false,
+      });
+      setTellerNumber('');
+      const currentCatObj = directionCategories.find((c) => c.name === category);
+      setRemarks(currentCatObj?.defaultRemark || '');
       setReferenceNo(
         `VLT-${selectedDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`
       );
@@ -133,8 +177,9 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           Record Vault Cash Movement
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          All entries are submitted as <strong className="text-amber-600 dark:text-amber-400">PENDING</strong>{' '}
-          and require Supervisor recommendation followed by Manager approval before affecting vault balances.
+          Enter Running Cash, New Notes, Coins, and Sundries together under one reference number.
+          Entries start as <strong className="text-amber-600 dark:text-amber-400">PENDING</strong>{' '}
+          until reviewed and approved.
         </p>
 
         {isDayClosed && (
@@ -160,31 +205,6 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
 
       <form onSubmit={handleSubmit} className="space-y-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
-          {/* Book Selector */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-              Select Vault Book
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {VAULT_BOOKS.map((b) => (
-                <button
-                  key={b.type}
-                  type="button"
-                  disabled={!canMake}
-                  onClick={() => handleBookChange(b.type)}
-                  className={`text-left p-3 rounded-lg border transition cursor-pointer disabled:opacity-60 ${
-                    bookType === b.type
-                      ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-900 dark:text-teal-200'
-                      : 'bg-slate-50 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-bold">{b.shortLabel}</div>
-                  <div className="text-[11px] opacity-75 mt-0.5 line-clamp-2">{b.description}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
           {/* Direction & Metadata */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
@@ -228,12 +248,12 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
               <select
                 disabled={!canMake}
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => handleCategoryChange(e.target.value)}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-teal-600"
               >
-                {CATEGORIES_BY_DIRECTION[direction].map((c) => (
-                  <option key={c} value={c}>
-                    {c}
+                {directionCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
                   </option>
                 ))}
               </select>
@@ -256,43 +276,97 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Counterparty / Teller / CIT
+                Teller Number
               </label>
               <input
                 type="text"
                 required
                 disabled={!canMake}
-                value={counterparty}
-                onChange={(e) => setCounterparty(e.target.value)}
-                placeholder="Teller Counter 01 / CIT Team"
-                className="w-full min-h-[44px] px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                value={tellerNumber}
+                onChange={(e) => setTellerNumber(e.target.value)}
+                placeholder="e.g. T-01"
+                maxLength={120}
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono uppercase rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Remarks (Optional)
+              Remarks (Auto-loaded from Category)
             </label>
             <input
               type="text"
               disabled={!canMake}
-              maxLength={400}
+              maxLength={500}
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
-              placeholder="Seal numbers, bag serials, or audit notes..."
+              placeholder="Auto-loaded category remark or custom audit note..."
               className="w-full min-h-[44px] px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
+
+          {/* Multi-Book Tabs Under One Reference */}
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Vault Books Included Under Reference <span className="font-mono">{referenceNo}</span>
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Switch tabs freely — entered amounts in every book stay saved together
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {VAULT_BOOKS.map((b) => {
+                const bookSubtotal = calculateBookTotalLkr(b.type, books[b.type]);
+                const isActive = activeBookTab === b.type;
+                const hasError = invalidBooks[b.type];
+                return (
+                  <button
+                    key={b.type}
+                    type="button"
+                    disabled={!canMake}
+                    onClick={() => setActiveBookTab(b.type)}
+                    className={`text-left p-3 rounded-lg border transition cursor-pointer disabled:opacity-60 ${
+                      hasError
+                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-500 text-rose-900 dark:text-rose-200'
+                        : isActive
+                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-900 dark:text-teal-200'
+                        : bookSubtotal > 0
+                        ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800 text-slate-800 dark:text-slate-200'
+                        : 'bg-slate-50 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold">{b.shortLabel}</span>
+                      <span className="text-[11px] font-mono tabular-nums font-bold">
+                        {formatLkr(bookSubtotal, false)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] opacity-75 mt-0.5 line-clamp-1">{b.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
-        {/* Value-First Denomination Calculator Matrix */}
+        {/* Value-First Denomination Calculator Matrix for Active Book Tab */}
         <DenominationMatrixInput
-          bookType={bookType}
-          counts={counts}
-          onChange={setCounts}
+          bookType={activeBookTab}
+          counts={books[activeBookTab]}
+          onChange={(nextCounts) =>
+            setBooks((prev) => ({
+              ...prev,
+              [activeBookTab]: nextCounts,
+            }))
+          }
           disabled={!canMake}
-          onValidationChange={setHasInvalidValues}
+          onValidationChange={(hasErr) =>
+            setInvalidBooks((prev) =>
+              prev[activeBookTab] === hasErr ? prev : { ...prev, [activeBookTab]: hasErr }
+            )
+          }
         />
 
         {errorMsg && (
@@ -301,21 +375,33 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Movement Total</div>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div className="space-y-1.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Combined Movement Total (All Books)
+            </div>
             <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
               {formatLkr(totalAmount)}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+              {VAULT_BOOKS.map((b) => (
+                <span key={b.type}>
+                  {b.shortLabel}:{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {formatLkr(calculateBookTotalLkr(b.type, books[b.type]), false)}
+                  </strong>
+                </span>
+              ))}
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={!canMake || submitting || hasInvalidValues || totalAmount <= 0}
-            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-sm font-semibold transition cursor-pointer whitespace-nowrap"
+            disabled={!canMake || submitting || hasAnyInvalidValues || totalAmount <= 0}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <Send className="w-4 h-4" />
-            <span>{submitting ? 'Submitting...' : 'Submit to Supervisor'}</span>
+            <span>{submitting ? 'Submitting...' : 'Submit'}</span>
           </button>
         </div>
       </form>

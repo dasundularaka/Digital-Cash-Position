@@ -2,7 +2,11 @@ export type VaultRole = 'USER' | 'SUPERVISOR' | 'MANAGER' | 'ADMIN' | 'SUPER_ADM
 
 export type VaultBookType = 'RUNNING_CASH' | 'NEW_NOTES' | 'COINS' | 'SUNDRIES';
 
+export type VaultMovementBookType = VaultBookType | 'ALL';
+
 export type MovementDirection = 'ISSUED' | 'LODGED';
+
+export type TransactionCategoryDirection = MovementDirection | 'BOTH';
 
 export type MovementStatus = 'PENDING' | 'RECOMMENDED' | 'APPROVED' | 'REJECTED';
 
@@ -112,7 +116,8 @@ export interface VaultMovement {
   branchCode: string;
   branchName: string;
   date: string; // YYYY-MM-DD
-  bookType: VaultBookType;
+  bookType: VaultMovementBookType;
+  books?: FourBookCounts | null;
   direction: MovementDirection;
   category: string;
   referenceNo: string;
@@ -262,3 +267,17 @@ export interface TellerCashBagSummary {
   issuedTodayLkr: number;
   heldClosingLkr: number;
 }
+
+export interface TransactionCategory {
+  id: string;
+  name: string;
+  direction: TransactionCategoryDirection;
+  defaultRemark: string;
+  active: boolean;
+  sortOrder?: number | null;
+  createdByUid?: string | null;
+  createdByName?: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

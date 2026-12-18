@@ -1,24 +1,34 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Building2,
   CheckCircle2,
   Clock,
+  Eye,
+  Filter,
   Lock,
   ShieldAlert,
+  ThumbsDown,
   ThumbsUp,
+  X,
   XCircle,
 } from 'lucide-react';
-import { ExtensionBranchBalance, VaultMovement, VaultUserProfile } from '../../types/vault';
+import {
+  ExtensionBranchBalance,
+  MovementStatus,
+  VaultMovement,
+  VaultUserProfile,
+} from '../../types/vault';
 import {
   calculateBookTotalLkr,
   formatFirestoreTimestamp,
   formatLkr,
   formatPackBreakdownShort,
   formatPieces,
-  getBookMeta,
   getDenominationsForBook,
+  getMovementBookBreakdown,
+  getMovementBookShortLabel,
   getRoleLabel,
   isCoinDenominationForBook,
   VAULT_BOOKS,
@@ -41,6 +51,46 @@ interface ApprovalQueueViewProps {
   isDayClosed: boolean;
 }
 
+type QueueStatusFilter = 'ALL' | 'PENDING' | 'RECOMMENDED' | 'APPROVED' | 'REJECTED';
+
+type ReviewTarget =
+  | { kind: 'MOVEMENT'; item: VaultMovement }
+  | { kind: 'EXTENSION'; item: ExtensionBranchBalance };
+
+function getStatusBadgeMeta(status: MovementStatus, rejectedByRole?: string | null) {
+  switch (status) {
+    case 'PENDING':
+      return {
+        label: 'Pending',
+        className:
+          'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+        Icon: Clock,
+      };
+    case 'RECOMMENDED':
+      return {
+        label: 'Recommended',
+        className:
+          'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800',
+        Icon: ThumbsUp,
+      };
+    case 'APPROVED':
+      return {
+        label: 'Approved',
+        className:
+          'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+        Icon: CheckCircle2,
+      };
+    case 'REJECTED':
+    default:
+      return {
+        label: rejectedByRole === 'SUPERVISOR' ? 'Not Recommended' : 'Rejected',
+        className:
+          'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800',
+        Icon: XCircle,
+      };
+  }
+}
+
 export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   user,
   selectedDate,
@@ -48,34 +98,63 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   extensionBalances = [],
   isDayClosed,
 }) => {
+  const [statusFilter, setStatusFilter] = useState<QueueStatusFilter>('ALL');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
+  const [modalRejectOpen, setModalRejectOpen] = useState(false);
 
   const actorIsSuperAdmin = isActorSuperAdmin(user);
   const canRecommendRole = user.role === 'SUPERVISOR' || user.role === 'SUPER_ADMIN';
   const canApproveRole = user.role === 'MANAGER' || user.role === 'SUPER_ADMIN';
 
-  const queueItems = movements.filter(
-    (m) => m.status === 'PENDING' || m.status === 'RECOMMENDED'
-  );
-  const completedItems = movements.filter(
-    (m) => m.status === 'APPROVED' || m.status === 'REJECTED'
-  );
-  const queuedExtBalances = extensionBalances.filter(
-    (b) => b.status === 'PENDING' || b.status === 'RECOMMENDED'
-  );
-  const completedExtBalances = extensionBalances.filter(
-    (b) => b.status === 'APPROVED' || b.status === 'REJECTED'
-  );
-  const totalQueueCount = queueItems.length + queuedExtBalances.length;
+  const statusCounts = useMemo(() => {
+    const allItems = [...movements, ...extensionBalances];
+    return {
+      ALL: allItems.length,
+      PENDING: allItems.filter((item) => item.status === 'PENDING').length,
+      RECOMMENDED: allItems.filter((item) => item.status === 'RECOMMENDED').length,
+      APPROVED: allItems.filter((item) => item.status === 'APPROVED').length,
+      REJECTED: allItems.filter((item) => item.status === 'REJECTED').length,
+    };
+  }, [movements, extensionBalances]);
+
+  const filteredExtBalances = useMemo(() => {
+    if (statusFilter === 'ALL') return extensionBalances;
+    return extensionBalances.filter((b) => b.status === statusFilter);
+  }, [extensionBalances, statusFilter]);
+
+  const filteredMovements = useMemo(() => {
+    if (statusFilter === 'ALL') return movements;
+    return movements.filter((m) => m.status === statusFilter);
+  }, [movements, statusFilter]);
+
+  const awaitingActionCount = statusCounts.PENDING + statusCounts.RECOMMENDED;
+
+  const openReviewModal = (target: ReviewTarget) => {
+    setActionError(null);
+    setRejectingId(null);
+    setModalRejectOpen(false);
+    setRejectReason('');
+    setReviewTarget(target);
+  };
+
+  const closeReviewModal = () => {
+    setReviewTarget(null);
+    setModalRejectOpen(false);
+    setRejectReason('');
+  };
 
   const handleRecommend = async (m: VaultMovement) => {
     setActionError(null);
     setBusyId(m.id);
     try {
       await recommendVaultMovement({ movement: m, supervisor: user });
+      if (reviewTarget?.kind === 'MOVEMENT' && reviewTarget.item.id === m.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Recommendation failed.');
     } finally {
@@ -88,6 +167,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     setBusyId(m.id);
     try {
       await approveVaultMovement({ movement: m, checker: user });
+      if (reviewTarget?.kind === 'MOVEMENT' && reviewTarget.item.id === m.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Approval failed.');
     } finally {
@@ -106,6 +188,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
       });
       setRejectingId(null);
       setRejectReason('');
+      if (reviewTarget?.kind === 'MOVEMENT' && reviewTarget.item.id === m.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Rejection failed.');
     } finally {
@@ -118,6 +203,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     setBusyId(b.id);
     try {
       await recommendExtensionBranchBalance({ balance: b, supervisor: user });
+      if (reviewTarget?.kind === 'EXTENSION' && reviewTarget.item.id === b.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Extension recommendation failed.');
     } finally {
@@ -130,10 +218,13 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     setBusyId(b.id);
     try {
       await approveExtensionBranchBalance({ balance: b, checker: user });
+      if (reviewTarget?.kind === 'EXTENSION' && reviewTarget.item.id === b.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Extension authorization failed.');
     } finally {
-      setBusyId(null);
+      setBusyId(b.id);
     }
   };
 
@@ -148,6 +239,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
       });
       setRejectingId(null);
       setRejectReason('');
+      if (reviewTarget?.kind === 'EXTENSION' && reviewTarget.item.id === b.id) {
+        closeReviewModal();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Extension rejection failed.');
     } finally {
@@ -155,20 +249,116 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     }
   };
 
+  const activeModalMeta = useMemo(() => {
+    if (!reviewTarget) return null;
+
+    if (reviewTarget.kind === 'MOVEMENT') {
+      const m = movements.find((x) => x.id === reviewTarget.item.id) || reviewTarget.item;
+      const isPending = m.status === 'PENDING';
+      const isRecommended = m.status === 'RECOMMENDED';
+      const isSelfMaker = m.makerUid === user.uid;
+      const isSelfSupervisor = m.supervisorUid === user.uid;
+      const dualControlBlocked =
+        !actorIsSuperAdmin &&
+        ((isPending && isSelfMaker) || (isRecommended && (isSelfMaker || isSelfSupervisor)));
+      const showSupervisorActions = isPending && canRecommendRole;
+      const showManagerActions = isRecommended && canApproveRole;
+      const canAct =
+        !isDayClosed && !dualControlBlocked && (showSupervisorActions || showManagerActions);
+
+      return {
+        kind: 'MOVEMENT' as const,
+        m,
+        status: m.status,
+        rejectedByRole: m.rejectedByRole,
+        isPending,
+        isRecommended,
+        dualControlBlocked,
+        showSupervisorActions,
+        showManagerActions,
+        canAct,
+      };
+    }
+
+    const b =
+      extensionBalances.find((x) => x.id === reviewTarget.item.id) || reviewTarget.item;
+    const isPending = b.status === 'PENDING';
+    const isRecommended = b.status === 'RECOMMENDED';
+    const isSelfMaker = b.submittedByUid === user.uid;
+    const isSelfSupervisor = b.supervisorUid === user.uid;
+    const dualControlBlocked =
+      !actorIsSuperAdmin &&
+      ((isPending && isSelfMaker) || (isRecommended && (isSelfMaker || isSelfSupervisor)));
+    const showSupervisorActions = isPending && canRecommendRole;
+    const showManagerActions = isRecommended && canApproveRole;
+    const canAct =
+      !isDayClosed && !dualControlBlocked && (showSupervisorActions || showManagerActions);
+
+    return {
+      kind: 'EXTENSION' as const,
+      b,
+      status: b.status,
+      rejectedByRole: b.rejectedByRole,
+      isPending,
+      isRecommended,
+      dualControlBlocked,
+      showSupervisorActions,
+      showManagerActions,
+      canAct,
+    };
+  }, [
+    reviewTarget,
+    movements,
+    extensionBalances,
+    user.uid,
+    actorIsSuperAdmin,
+    canRecommendRole,
+    canApproveRole,
+    isDayClosed,
+  ]);
+
+  const totalFilteredCount = filteredMovements.length + filteredExtBalances.length;
+
   return (
     <div className="space-y-6">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Queue Header & Status Dropdown */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Multi-Tier Approval Queue ({selectedDate})
+            Approval Queue ({selectedDate})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Stage 1: Supervisor recommends PENDING entries · Stage 2: Manager approves RECOMMENDED
-            entries.
+            Supervisor reviews Pending entries (Recommend / Not Recommend) · Manager finalizes
+            Recommended entries (Approve / Reject).
           </p>
         </div>
-        <div className="text-xs font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
-          {totalQueueCount} Awaiting Action
+
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+          <div className="text-xs font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
+            {awaitingActionCount} Awaiting Action
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="approval-queue-filter"
+              className="text-xs font-semibold text-slate-600 dark:text-slate-400 inline-flex items-center gap-1"
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span>Status</span>
+            </label>
+            <select
+              id="approval-queue-filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as QueueStatusFilter)}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-600 cursor-pointer"
+            >
+              <option value="ALL">All ({statusCounts.ALL})</option>
+              <option value="PENDING">Pending ({statusCounts.PENDING})</option>
+              <option value="RECOMMENDED">Recommended ({statusCounts.RECOMMENDED})</option>
+              <option value="APPROVED">Approved ({statusCounts.APPROVED})</option>
+              <option value="REJECTED">Rejected ({statusCounts.REJECTED})</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -184,8 +374,8 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>
             You are viewing as <strong>{getRoleLabel(user.role)}</strong>. Only a{' '}
-            <strong>Supervisor</strong> (Recommend), <strong>Manager</strong> (Approve), or{' '}
-            <strong>Super Admin</strong> can action queued movements.
+            <strong>Supervisor</strong> (Recommend / Not Recommend), <strong>Manager</strong>{' '}
+            (Approve / Reject), or <strong>Super Admin</strong> can action queued items.
           </span>
         </div>
       )}
@@ -196,164 +386,204 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         </div>
       )}
 
-      {/* Queued Extension Branch Balances */}
-      {queuedExtBalances.length > 0 && (
-        <div className="space-y-4">
+      {/* Extension Branch Balance Cards */}
+      {filteredExtBalances.length > 0 && (
+        <div className="space-y-3">
           <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-2">
             <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span>Extension Branch Balances Awaiting Authorization ({queuedExtBalances.length})</span>
+            <span>Extension Branch Balances ({filteredExtBalances.length})</span>
           </div>
-          {queuedExtBalances.map((b) => {
-            const isPending = b.status === 'PENDING';
-            const isRecommended = b.status === 'RECOMMENDED';
-            const isSelfMaker = b.submittedByUid === user.uid;
-            const isSelfSupervisor = b.supervisorUid === user.uid;
-            const dualControlBlocked =
-              !actorIsSuperAdmin &&
-              ((isPending && isSelfMaker) || (isRecommended && (isSelfMaker || isSelfSupervisor)));
-            const showSupervisorActions = isPending && canRecommendRole;
-            const showManagerActions = isRecommended && canApproveRole;
-            const canAct =
-              !isDayClosed && !dualControlBlocked && (showSupervisorActions || showManagerActions);
 
-            return (
-              <div
-                key={b.id}
-                className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/70 rounded-xl p-4 sm:p-5 space-y-4"
-              >
-                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">
-                        {b.branchCode}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">
-                        Extension Branch Balance
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={`font-mono font-bold ${
-                          isRecommended
-                            ? 'text-indigo-600 dark:text-indigo-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {isRecommended ? 'RECOMMENDED' : 'PENDING RECOMMENDATION'}
-                      </span>
-                    </div>
-                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {b.branchName} (Maintained by Main Branch {b.parentBranchCode})
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      Added by Chief Teller {b.submittedByName} ({b.submittedByEmployeeId}) ·{' '}
-                      {formatFirestoreTimestamp(b.submittedAt)}
-                    </div>
-                    {isRecommended && b.supervisorName && (
-                      <div className="text-xs text-indigo-700 dark:text-indigo-400 font-medium">
-                        Recommended by {b.supervisorName} ({b.supervisorEmployeeId}) ·{' '}
-                        {formatFirestoreTimestamp(b.recommendedAt)}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredExtBalances.map((b) => {
+              const isPending = b.status === 'PENDING';
+              const isRecommended = b.status === 'RECOMMENDED';
+              const isSelfMaker = b.submittedByUid === user.uid;
+              const isSelfSupervisor = b.supervisorUid === user.uid;
+              const dualControlBlocked =
+                !actorIsSuperAdmin &&
+                ((isPending && isSelfMaker) ||
+                  (isRecommended && (isSelfMaker || isSelfSupervisor)));
+              const showSupervisorActions = isPending && canRecommendRole;
+              const showManagerActions = isRecommended && canApproveRole;
+              const canAct =
+                !isDayClosed &&
+                !dualControlBlocked &&
+                (showSupervisorActions || showManagerActions);
+              const badge = getStatusBadgeMeta(b.status, b.rejectedByRole);
+              const BadgeIcon = badge.Icon;
+
+              return (
+                <div
+                  key={b.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xs"
+                >
+                  <div className="space-y-3">
+                    {/* Top row with reference on left and unique colored status label on top right */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">
+                            {b.branchCode}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                            Extension Branch Balance
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate">
+                          {b.branchName}
+                        </h3>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Main Branch {b.parentBranchCode}
+                        </div>
                       </div>
-                    )}
+
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold tracking-tight ${badge.className}`}
+                      >
+                        <BadgeIcon className="w-3.5 h-3.5" />
+                        <span>{badge.label}</span>
+                      </span>
+                    </div>
+
+                    {/* Amount & Book Summary */}
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="text-xs text-slate-600 dark:text-slate-400 space-y-0.5">
+                        <div>
+                          Chief Teller:{' '}
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {b.submittedByName} ({b.submittedByEmployeeId})
+                          </span>
+                        </div>
+                        {b.supervisorName && (
+                          <div>
+                            Recommended by:{' '}
+                            <span className="font-semibold text-indigo-700 dark:text-indigo-400">
+                              {b.supervisorName}
+                            </span>
+                          </div>
+                        )}
+                        {b.checkerName && b.status !== 'PENDING' && b.status !== 'RECOMMENDED' && (
+                          <div>
+                            Finalized by:{' '}
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {b.checkerName}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Declared Total
+                        </div>
+                        <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                          {formatLkr(b.totalLkr)}
+                        </div>
+                      </div>
+                    </div>
+
                     {b.remarks && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 pt-1">
-                        Note: {b.remarks}
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                        Remark: {b.remarks}
                       </p>
                     )}
-                  </div>
 
-                  <div className="text-left lg:text-right shrink-0">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      Declared Extension Balance
-                    </div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                      {formatLkr(b.totalLkr)}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  {VAULT_BOOKS.map((book) => (
-                    <div
-                      key={book.type}
-                      className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800"
-                    >
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {book.shortLabel}
+                    {b.status === 'REJECTED' && b.rejectionReason && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                        Reason: {b.rejectionReason}
                       </div>
-                      <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white mt-0.5">
-                        {formatLkr(calculateBookTotalLkr(book.type, b.books?.[book.type]))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {rejectingId === b.id ? (
-                  <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-3">
-                    <label className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
-                      Mandatory Rejection Reason (recorded in immutable audit log)
-                    </label>
-                    <input
-                      type="text"
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      placeholder="State discrepancy in extension branch balance..."
-                      className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                    />
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRejectingId(null);
-                          setRejectReason('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === b.id || rejectReason.trim().length < 3}
-                        onClick={() => handleRejectExtConfirm(b)}
-                        className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {busyId === b.id ? 'Rejecting...' : 'Confirm Rejection'}
-                      </button>
-                    </div>
+                    )}
                   </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {dualControlBlocked ? (
-                        <span className="text-rose-600 dark:text-rose-400 font-medium">
-                          Dual Control Lock: You cannot review your own submission or recommendation.
-                        </span>
-                      ) : isPending ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5 text-amber-500" />
-                          Awaiting Supervisor Recommendation
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                          <ThumbsUp className="w-3.5 h-3.5" />
-                          Recommended · Awaiting Manager Final Authorization
-                        </span>
-                      )}
-                    </div>
 
-                    {(showSupervisorActions || showManagerActions) && (
-                      <div className="flex items-center gap-2">
+                  {/* Card Footer */}
+                  {rejectingId === b.id ? (
+                    <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-2.5">
+                      <label className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
+                        {showSupervisorActions
+                          ? 'Mandatory Not-Recommend Reason'
+                          : 'Mandatory Rejection Reason'}
+                      </label>
+                      <input
+                        type="text"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="State discrepancy in extension branch balance..."
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                      />
+                      <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          disabled={!canAct || busyId === b.id}
                           onClick={() => {
-                            setRejectingId(b.id);
+                            setRejectingId(null);
                             setRejectReason('');
                           }}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
                         >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>Reject</span>
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === b.id || rejectReason.trim().length < 3}
+                          onClick={() => handleRejectExtConfirm(b)}
+                          className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {busyId === b.id
+                            ? 'Saving...'
+                            : showSupervisorActions
+                              ? 'Confirm Not Recommend'
+                              : 'Confirm Reject'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                      {dualControlBlocked && (showSupervisorActions || showManagerActions) && (
+                        <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                          Dual Control Lock: You cannot action your own submission or recommendation.
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 flex-nowrap">
+                        {showSupervisorActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === b.id}
+                            onClick={() => {
+                              setRejectingId(b.id);
+                              setRejectReason('');
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <ThumbsDown className="w-3.5 h-3.5" />
+                            <span>Not Recommend</span>
+                          </button>
+                        )}
+
+                        {showManagerActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === b.id}
+                            onClick={() => {
+                              setRejectingId(b.id);
+                              setRejectReason('');
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal({ kind: 'EXTENSION', item: b })}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Review</span>
                         </button>
 
                         {showSupervisorActions && (
@@ -361,12 +591,10 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                             type="button"
                             disabled={!canAct || busyId === b.id}
                             onClick={() => handleRecommendExt(b)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
-                            <span>
-                              {busyId === b.id ? 'Recommending...' : 'Recommend Balance'}
-                            </span>
+                            <span>{busyId === b.id ? 'Saving...' : 'Recommend'}</span>
                           </button>
                         )}
 
@@ -375,216 +603,275 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                             type="button"
                             disabled={!canAct || busyId === b.id}
                             onClick={() => handleApproveExt(b)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{busyId === b.id ? 'Authorizing...' : 'Authorize Balance'}</span>
+                            <span>{busyId === b.id ? 'Saving...' : 'Approve'}</span>
                           </button>
                         )}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Pending & Recommended Movements */}
-      {queueItems.length === 0 && queuedExtBalances.length === 0 ? (
+      {/* Vault Movements Cards */}
+      {totalFilteredCount === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
           <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
           <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            All Vault Entries Reviewed
+            No Matching Queue Entries
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            No pending or recommended entries awaiting action for {selectedDate}.
+            No {statusFilter === 'ALL' ? '' : `${statusFilter.toLowerCase()} `}entries found for{' '}
+            {selectedDate}.
           </p>
         </div>
-      ) : queueItems.length > 0 ? (
-        <div className="space-y-4">
-          {queueItems.map((m) => {
-            const isPending = m.status === 'PENDING';
-            const isRecommended = m.status === 'RECOMMENDED';
-            const isSelfMaker = m.makerUid === user.uid;
-            const isSelfSupervisor = m.supervisorUid === user.uid;
-            const dualControlBlocked =
-              !actorIsSuperAdmin &&
-              ((isPending && isSelfMaker) ||
-                (isRecommended && (isSelfMaker || isSelfSupervisor)));
+      ) : filteredMovements.length > 0 ? (
+        <div className="space-y-3">
+          {filteredExtBalances.length > 0 && (
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+              Vault Cash Movements ({filteredMovements.length})
+            </div>
+          )}
 
-            const showSupervisorActions = isPending && canRecommendRole;
-            const showManagerActions = isRecommended && canApproveRole;
-            const canAct = !isDayClosed && !dualControlBlocked && (showSupervisorActions || showManagerActions);
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredMovements.map((m) => {
+              const isPending = m.status === 'PENDING';
+              const isRecommended = m.status === 'RECOMMENDED';
+              const isSelfMaker = m.makerUid === user.uid;
+              const isSelfSupervisor = m.supervisorUid === user.uid;
+              const dualControlBlocked =
+                !actorIsSuperAdmin &&
+                ((isPending && isSelfMaker) ||
+                  (isRecommended && (isSelfMaker || isSelfSupervisor)));
 
-            const denoms = getDenominationsForBook(m.bookType).filter(
-              (d) => Number(m.denominations?.[String(d)] ?? 0) > 0
-            );
+              const showSupervisorActions = isPending && canRecommendRole;
+              const showManagerActions = isRecommended && canApproveRole;
+              const canAct =
+                !isDayClosed &&
+                !dualControlBlocked &&
+                (showSupervisorActions || showManagerActions);
 
-            return (
-              <div
-                key={m.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4"
-              >
-                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {m.referenceNo}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">
-                        {getBookMeta(m.bookType).label}
-                      </span>
-                      <span aria-hidden="true">·</span>
+              const badge = getStatusBadgeMeta(m.status, m.rejectedByRole);
+              const BadgeIcon = badge.Icon;
+              const bookSections = getMovementBookBreakdown(m);
+
+              return (
+                <div
+                  key={m.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xs"
+                >
+                  <div className="space-y-3">
+                    {/* Top Row: Reference + Direction left, Unique colored Status badge top right */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {m.referenceNo}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              m.direction === 'LODGED'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {m.direction === 'LODGED' ? (
+                              <ArrowDownLeft className="w-3.5 h-3.5" />
+                            ) : (
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            )}
+                            {m.direction}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          <span className="font-semibold text-teal-700 dark:text-teal-400">
+                            {getMovementBookShortLabel(m)}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate">
+                          {m.category}
+                        </h3>
+                        <div className="text-xs text-slate-600 dark:text-slate-400">
+                          Teller Number:{' '}
+                          <span className="font-semibold text-slate-900 dark:text-slate-200">
+                            {m.counterparty}
+                          </span>
+                        </div>
+                      </div>
+
                       <span
-                        className={`inline-flex items-center gap-1 font-semibold ${
-                          m.direction === 'LODGED'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold tracking-tight ${badge.className}`}
                       >
-                        {m.direction === 'LODGED' ? (
-                          <ArrowDownLeft className="w-3.5 h-3.5" />
-                        ) : (
-                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        <BadgeIcon className="w-3.5 h-3.5" />
+                        <span>{badge.label}</span>
+                      </span>
+                    </div>
+
+                    {/* Amount & Book Chips */}
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="text-xs text-slate-600 dark:text-slate-400 space-y-0.5 min-w-0">
+                        <div className="truncate">
+                          Teller:{' '}
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {m.makerName} ({m.makerEmployeeId})
+                          </span>
+                        </div>
+                        {m.supervisorName && (
+                          <div className="truncate">
+                            Recommended:{' '}
+                            <span className="font-semibold text-indigo-700 dark:text-indigo-400">
+                              {m.supervisorName}
+                            </span>
+                          </div>
                         )}
-                        {m.direction}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={`font-mono font-bold ${
-                          isRecommended
-                            ? 'text-indigo-600 dark:text-indigo-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {isRecommended ? 'RECOMMENDED' : 'PENDING RECOMMENDATION'}
-                      </span>
+                        {m.checkerName && (
+                          <div className="truncate">
+                            {m.status === 'APPROVED' ? 'Approved' : 'Reviewed'}:{' '}
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {m.checkerName}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Total Value
+                        </div>
+                        <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                          {formatLkr(m.totalAmount)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {m.category} — {m.counterparty}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      Submitted by {m.makerName} ({m.makerEmployeeId}) ·{' '}
-                      {formatFirestoreTimestamp(m.createdAt)}
-                    </div>
-                    {isRecommended && m.supervisorName && (
-                      <div className="text-xs text-indigo-700 dark:text-indigo-400 font-medium">
-                        Recommended by {m.supervisorName} ({m.supervisorEmployeeId}) ·{' '}
-                        {formatFirestoreTimestamp(m.recommendedAt)}
+
+                    {/* Compact per-book subtotal strip when multiple books included */}
+                    {bookSections.length > 1 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {bookSections.map((sec) => (
+                          <div
+                            key={sec.bookType}
+                            className="px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950/50 border border-slate-200/70 dark:border-slate-800"
+                          >
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {sec.shortLabel}
+                            </div>
+                            <div className="text-[11px] font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                              {formatLkr(sec.totalLkr, false)}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
+
                     {m.remarks && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 pt-1">
-                        Note: {m.remarks}
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                        Remark: {m.remarks}
                       </p>
                     )}
-                  </div>
 
-                  <div className="text-left lg:text-right shrink-0">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">Total Value</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                      {formatLkr(m.totalAmount)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Denomination & Pack Breakdown */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  {denoms.map((d) => {
-                    const qty = Number(m.denominations?.[String(d)] ?? 0);
-                    const isCoin = isCoinDenominationForBook(m.bookType, d);
-                    return (
-                      <div
-                        key={d}
-                        className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800"
-                      >
-                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          Rs. {d.toLocaleString('en-US')}
-                        </div>
-                        <div className="text-xs font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
-                          {formatLkr(qty * d, false)}
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                          {formatPieces(qty)} {isCoin ? 'coins' : 'notes'}
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {formatPackBreakdownShort(qty, isCoin)}
-                        </div>
+                    {m.status === 'REJECTED' && m.rejectionReason && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                        Reason: {m.rejectionReason}
                       </div>
-                    );
-                  })}
-                </div>
-
-                {/* Rejection Form or Action Buttons */}
-                {rejectingId === m.id ? (
-                  <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-3">
-                    <label className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
-                      Mandatory Rejection Reason (recorded in immutable audit log)
-                    </label>
-                    <input
-                      type="text"
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      placeholder="State exact discrepancy or missing voucher reference..."
-                      className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                    />
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRejectingId(null);
-                          setRejectReason('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === m.id || rejectReason.trim().length < 3}
-                        onClick={() => handleRejectConfirm(m)}
-                        className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {busyId === m.id ? 'Rejecting...' : 'Confirm Rejection'}
-                      </button>
-                    </div>
+                    )}
                   </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {dualControlBlocked ? (
-                        <span className="text-rose-600 dark:text-rose-400 font-medium">
-                          Dual Control Lock: You cannot review your own submission or recommendation.
-                        </span>
-                      ) : isPending ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5 text-amber-500" />
-                          Awaiting Supervisor Recommendation
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                          <ThumbsUp className="w-3.5 h-3.5" />
-                          Recommended · Awaiting Manager Final Approval
-                        </span>
-                      )}
-                    </div>
 
-                    {(showSupervisorActions || showManagerActions) && (
-                      <div className="flex items-center gap-2">
+                  {/* Card Footer: Bottom One-Line Actions */}
+                  {rejectingId === m.id ? (
+                    <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-2.5">
+                      <label className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
+                        {showSupervisorActions
+                          ? 'Mandatory Not-Recommend Reason (audit logged)'
+                          : 'Mandatory Rejection Reason (audit logged)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="State exact discrepancy or missing voucher reference..."
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                      />
+                      <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          disabled={!canAct || busyId === m.id}
                           onClick={() => {
-                            setRejectingId(m.id);
+                            setRejectingId(null);
                             setRejectReason('');
                           }}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
                         >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>Reject</span>
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === m.id || rejectReason.trim().length < 3}
+                          onClick={() => handleRejectConfirm(m)}
+                          className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {busyId === m.id
+                            ? 'Saving...'
+                            : showSupervisorActions
+                              ? 'Confirm Not Recommend'
+                              : 'Confirm Reject'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                      {dualControlBlocked && (showSupervisorActions || showManagerActions) && (
+                        <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                          Dual Control Lock: You cannot action your own submission or recommendation.
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 flex-nowrap">
+                        {showSupervisorActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === m.id}
+                            onClick={() => {
+                              setRejectingId(m.id);
+                              setRejectReason('');
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <ThumbsDown className="w-3.5 h-3.5" />
+                            <span>Not Recommend</span>
+                          </button>
+                        )}
+
+                        {showManagerActions && (
+                          <button
+                            type="button"
+                            disabled={!canAct || busyId === m.id}
+                            onClick={() => {
+                              setRejectingId(m.id);
+                              setRejectReason('');
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal({ kind: 'MOVEMENT', item: m })}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Review</span>
                         </button>
 
                         {showSupervisorActions && (
@@ -592,12 +879,10 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                             type="button"
                             disabled={!canAct || busyId === m.id}
                             onClick={() => handleRecommend(m)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
-                            <span>
-                              {busyId === m.id ? 'Recommending...' : 'Recommend Movement'}
-                            </span>
+                            <span>{busyId === m.id ? 'Saving...' : 'Recommend'}</span>
                           </button>
                         )}
 
@@ -606,114 +891,510 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                             type="button"
                             disabled={!canAct || busyId === m.id}
                             onClick={() => handleApprove(m)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{busyId === m.id ? 'Approving...' : 'Approve Movement'}</span>
+                            <span>{busyId === m.id ? 'Saving...' : 'Approve'}</span>
                           </button>
                         )}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
-      {/* Completed Extension Branch Balances */}
-      {completedExtBalances.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300">
-            Completed Extension Branch Balances ({completedExtBalances.length})
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {completedExtBalances.map((b) => (
-              <div
-                key={b.id}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-              >
-                <div>
-                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                    {b.branchCode}
-                  </span>{' '}
-                  <span className="text-slate-700 dark:text-slate-300">· {b.branchName}</span>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Chief Teller: {b.submittedByName}
-                    {b.supervisorName ? ` · Recommended: ${b.supervisorName}` : ''}
-                  </div>
-                  {b.rejectionReason && (
-                    <div className="text-rose-600 dark:text-rose-400 mt-0.5">
-                      Reason: {b.rejectionReason}
-                    </div>
-                  )}
+      {/* Review Popup Panel */}
+      {activeModalMeta && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          onClick={closeReviewModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Transaction Full Review"
+            className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {activeModalMeta.kind === 'MOVEMENT'
+                    ? 'Vault Cash Movement Review'
+                    : 'Extension Branch Balance Review'}
                 </div>
-                <div className="flex items-center gap-4 shrink-0">
-                  <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
-                    {formatLkr(b.totalLkr)}
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      b.status === 'APPROVED'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {b.status === 'APPROVED' ? 'AUTHORIZED' : 'REJECTED'} by {b.checkerName}
-                  </span>
-                </div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                  {activeModalMeta.kind === 'MOVEMENT'
+                    ? `${activeModalMeta.m.referenceNo} · ${activeModalMeta.m.category}`
+                    : `${activeModalMeta.b.branchCode} — ${activeModalMeta.b.branchName}`}
+                </h3>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Completed Today */}
-      {completedItems.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300">
-            Completed Movements ({completedItems.length})
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {completedItems.map((m) => (
-              <div
-                key={m.id}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-              >
-                <div>
-                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                    {m.referenceNo}
-                  </span>{' '}
-                  <span className="text-slate-500">· {getBookMeta(m.bookType).shortLabel} ·</span>{' '}
-                  <span className="text-slate-700 dark:text-slate-300">{m.category}</span>
-                  {m.supervisorName && (
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Recommended by {m.supervisorName}
-                    </div>
-                  )}
-                  {m.rejectionReason && (
-                    <div className="text-rose-600 dark:text-rose-400 mt-0.5">
-                      Reason: {m.rejectionReason}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-4 shrink-0">
-                  <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
-                    {formatLkr(m.totalAmount)}
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      m.status === 'APPROVED'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {m.status} by {m.checkerName}
-                  </span>
-                </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {(() => {
+                  const badge = getStatusBadgeMeta(
+                    activeModalMeta.status,
+                    activeModalMeta.rejectedByRole
+                  );
+                  const BadgeIcon = badge.Icon;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold ${badge.className}`}
+                    >
+                      <BadgeIcon className="w-3.5 h-3.5" />
+                      <span>{badge.label}</span>
+                    </span>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={closeReviewModal}
+                  aria-label="Close review panel"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ))}
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-5">
+              {activeModalMeta.kind === 'MOVEMENT' ? (
+                <>
+                  {/* Movement Metadata */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Reference &amp; Date
+                      </div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.m.referenceNo}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {activeModalMeta.m.date} · Branch {activeModalMeta.m.branchCode}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Direction &amp; Teller Number
+                      </div>
+                      <div className="font-bold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.m.direction}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        Teller Number: <strong>{activeModalMeta.m.counterparty}</strong>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800">
+                      <div className="text-[11px] text-teal-700 dark:text-teal-400">
+                        Grand Total Value
+                      </div>
+                      <div className="text-lg font-bold font-mono tabular-nums text-teal-900 dark:text-teal-200 mt-0.5">
+                        {formatLkr(activeModalMeta.m.totalAmount)}
+                      </div>
+                      <div className="text-[11px] text-teal-700 dark:text-teal-400 mt-0.5">
+                        {getMovementBookShortLabel(activeModalMeta.m)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Remarks & Rejection Reason */}
+                  <div className="space-y-2 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        Remarks:{' '}
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {activeModalMeta.m.remarks || '—'}
+                      </span>
+                    </div>
+
+                    {activeModalMeta.m.status === 'REJECTED' && activeModalMeta.m.rejectionReason && (
+                      <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200">
+                        <strong>
+                          {activeModalMeta.m.rejectedByRole === 'SUPERVISOR'
+                            ? 'Not Recommended Reason:'
+                            : 'Rejection Reason:'}
+                        </strong>{' '}
+                        {activeModalMeta.m.rejectionReason}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Governance Trail */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Submitted By</div>
+                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.m.makerName} ({activeModalMeta.m.makerEmployeeId})
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {formatFirestoreTimestamp(activeModalMeta.m.createdAt)}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Supervisor Recommendation</div>
+                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.m.supervisorName
+                          ? `${activeModalMeta.m.supervisorName} (${activeModalMeta.m.supervisorEmployeeId})`
+                          : 'Pending'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {activeModalMeta.m.recommendedAt
+                          ? formatFirestoreTimestamp(activeModalMeta.m.recommendedAt)
+                          : '—'}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Final Decision</div>
+                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.m.checkerName
+                          ? `${activeModalMeta.m.checkerName} (${activeModalMeta.m.checkerEmployeeId})`
+                          : 'Pending'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {activeModalMeta.m.reviewedAt
+                          ? formatFirestoreTimestamp(activeModalMeta.m.reviewedAt)
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Full Multi-Book Denomination Breakdown */}
+                  <div className="space-y-3">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                      Denomination &amp; Pack Breakdown
+                    </div>
+                    {getMovementBookBreakdown(activeModalMeta.m).map((sec) => {
+                      const denoms = getDenominationsForBook(sec.bookType).filter(
+                        (d) => Number(sec.counts[String(d)] ?? 0) > 0
+                      );
+                      return (
+                        <div
+                          key={sec.bookType}
+                          className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {sec.label}
+                            </span>
+                            <span className="text-xs font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400">
+                              {formatLkr(sec.totalLkr)}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                            {denoms.map((d) => {
+                              const qty = Number(sec.counts[String(d)] ?? 0);
+                              const isCoin = isCoinDenominationForBook(sec.bookType, d);
+                              return (
+                                <div
+                                  key={d}
+                                  className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                >
+                                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                    Rs. {d.toLocaleString('en-US')}
+                                  </div>
+                                  <div className="text-xs font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 mt-0.5">
+                                    {formatLkr(qty * d, false)}
+                                  </div>
+                                  <div className="text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                    {formatPieces(qty)} {isCoin ? 'coins' : 'notes'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {formatPackBreakdownShort(qty, isCoin)}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Extension Balance Metadata */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Extension &amp; Main Branch</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.b.branchCode} — {activeModalMeta.b.branchName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Parent Main Branch: {activeModalMeta.b.parentBranchCode} ·{' '}
+                        {activeModalMeta.b.date}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Submitted By</div>
+                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                        {activeModalMeta.b.submittedByName} (
+                        {activeModalMeta.b.submittedByEmployeeId})
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {formatFirestoreTimestamp(activeModalMeta.b.submittedAt)}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800">
+                      <div className="text-[11px] text-indigo-700 dark:text-indigo-400">
+                        Declared Extension Total
+                      </div>
+                      <div className="text-lg font-bold font-mono tabular-nums text-indigo-900 dark:text-indigo-200 mt-0.5">
+                        {formatLkr(activeModalMeta.b.totalLkr)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {activeModalMeta.b.remarks && (
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs">
+                      <strong>Remarks:</strong> {activeModalMeta.b.remarks}
+                    </div>
+                  )}
+
+                  {activeModalMeta.b.status === 'REJECTED' &&
+                    activeModalMeta.b.rejectionReason && (
+                      <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                        <strong>Reason:</strong> {activeModalMeta.b.rejectionReason}
+                      </div>
+                    )}
+
+                  {/* Per-Book Extension Breakdown */}
+                  <div className="space-y-3">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                      Book Breakdown
+                    </div>
+                    {VAULT_BOOKS.map((book) => {
+                      const counts = activeModalMeta.b.books?.[book.type];
+                      const bookTotal = calculateBookTotalLkr(book.type, counts);
+                      const denoms = getDenominationsForBook(book.type).filter(
+                        (d) => Number(counts?.[String(d)] ?? 0) > 0
+                      );
+                      return (
+                        <div
+                          key={book.type}
+                          className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {book.label}
+                            </span>
+                            <span className="text-xs font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400">
+                              {formatLkr(bookTotal)}
+                            </span>
+                          </div>
+                          {denoms.length > 0 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                              {denoms.map((d) => {
+                                const qty = Number(counts?.[String(d)] ?? 0);
+                                const isCoin = isCoinDenominationForBook(book.type, d);
+                                return (
+                                  <div
+                                    key={d}
+                                    className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                  >
+                                    <div className="text-[11px] font-mono text-slate-500">
+                                      Rs. {d.toLocaleString('en-US')}
+                                    </div>
+                                    <div className="text-xs font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400 mt-0.5">
+                                      {formatLkr(qty * d, false)}
+                                    </div>
+                                    <div className="text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                      {formatPieces(qty)} {isCoin ? 'coins' : 'notes'}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 mt-0.5">
+                                      {formatPackBreakdownShort(qty, isCoin)}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* Modal Rejection / Not Recommend Reason Box */}
+              {modalRejectOpen && (
+                <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-2.5">
+                  <label className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
+                    {activeModalMeta.showSupervisorActions
+                      ? 'Mandatory Not-Recommend Reason (minimum 3 characters)'
+                      : 'Mandatory Rejection Reason (minimum 3 characters)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    placeholder="Enter reason for audit trail..."
+                    autoFocus
+                    className="w-full min-h-[40px] px-3 py-2 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer: Shows other buttons WITHOUT Review button */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {activeModalMeta.dualControlBlocked &&
+                (activeModalMeta.showSupervisorActions || activeModalMeta.showManagerActions) ? (
+                  <span className="text-rose-600 dark:text-rose-400 font-medium">
+                    Dual Control Lock: You cannot action your own entry.
+                  </span>
+                ) : isDayClosed ? (
+                  <span>EOD Register is CLOSED.</span>
+                ) : (
+                  <span>Verify all denominations before confirming.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-nowrap">
+                {modalRejectOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalRejectOpen(false);
+                        setRejectReason('');
+                      }}
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !activeModalMeta.canAct ||
+                        rejectReason.trim().length < 3 ||
+                        busyId ===
+                          (activeModalMeta.kind === 'MOVEMENT'
+                            ? activeModalMeta.m.id
+                            : activeModalMeta.b.id)
+                      }
+                      onClick={() => {
+                        if (activeModalMeta.kind === 'MOVEMENT') {
+                          handleRejectConfirm(activeModalMeta.m);
+                        } else {
+                          handleRejectExtConfirm(activeModalMeta.b);
+                        }
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {activeModalMeta.showSupervisorActions
+                        ? 'Confirm Not Recommend'
+                        : 'Confirm Reject'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={closeReviewModal}
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Close
+                    </button>
+
+                    {activeModalMeta.showSupervisorActions && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={
+                            !activeModalMeta.canAct ||
+                            busyId ===
+                              (activeModalMeta.kind === 'MOVEMENT'
+                                ? activeModalMeta.m.id
+                                : activeModalMeta.b.id)
+                          }
+                          onClick={() => setModalRejectOpen(true)}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                          <span>Not Recommend</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !activeModalMeta.canAct ||
+                            busyId ===
+                              (activeModalMeta.kind === 'MOVEMENT'
+                                ? activeModalMeta.m.id
+                                : activeModalMeta.b.id)
+                          }
+                          onClick={() => {
+                            if (activeModalMeta.kind === 'MOVEMENT') {
+                              handleRecommend(activeModalMeta.m);
+                            } else {
+                              handleRecommendExt(activeModalMeta.b);
+                            }
+                          }}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span>Recommend</span>
+                        </button>
+                      </>
+                    )}
+
+                    {activeModalMeta.showManagerActions && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={
+                            !activeModalMeta.canAct ||
+                            busyId ===
+                              (activeModalMeta.kind === 'MOVEMENT'
+                                ? activeModalMeta.m.id
+                                : activeModalMeta.b.id)
+                          }
+                          onClick={() => setModalRejectOpen(true)}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Reject</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !activeModalMeta.canAct ||
+                            busyId ===
+                              (activeModalMeta.kind === 'MOVEMENT'
+                                ? activeModalMeta.m.id
+                                : activeModalMeta.b.id)
+                          }
+                          onClick={() => {
+                            if (activeModalMeta.kind === 'MOVEMENT') {
+                              handleApprove(activeModalMeta.m);
+                            } else {
+                              handleApproveExt(activeModalMeta.b);
+                            }
+                          }}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

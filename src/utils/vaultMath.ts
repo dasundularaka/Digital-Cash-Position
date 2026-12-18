@@ -7,8 +7,10 @@ import {
   TellerCashBag,
   TellerCashBagGroup,
   TellerCashBagSummary,
+  TransactionCategory,
   VaultBookType,
   VaultMovement,
+  VaultMovementBookType,
   VaultRole,
 } from '../types/vault';
 
@@ -108,8 +110,172 @@ export const DEFAULT_COIN_PACK_CONFIG: CoinPackConfigMap = {
   '1': { bagSize: 500, rollSize: 50 },
 };
 
-export function getBookMeta(bookType: VaultBookType) {
+export const DEFAULT_TRANSACTION_CATEGORIES: TransactionCategory[] = [
+  {
+    id: 'cat_teller_opening_till_issue',
+    name: 'Teller Opening Till Issue',
+    direction: 'ISSUED',
+    defaultRemark: 'Morning teller till float issued from branch vault',
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    id: 'cat_teller_intraday_replenishment',
+    name: 'Teller Intraday Replenishment',
+    direction: 'ISSUED',
+    defaultRemark: 'Intraday teller counter cash replenishment',
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    id: 'cat_atm_cash_replenishment',
+    name: 'ATM Cash Replenishment',
+    direction: 'ISSUED',
+    defaultRemark: 'ATM cassette loading & replenishment',
+    active: true,
+    sortOrder: 3,
+  },
+  {
+    id: 'cat_cit_outbound_consignment',
+    name: 'CIT Outbound Consignment',
+    direction: 'ISSUED',
+    defaultRemark: 'Sealed CIT outbound cash consignment',
+    active: true,
+    sortOrder: 4,
+  },
+  {
+    id: 'cat_cbsl_unserviceable_out',
+    name: 'CBSL Unserviceable Remittance Out',
+    direction: 'ISSUED',
+    defaultRemark: 'Soiled / unserviceable cash remitted to CBSL',
+    active: true,
+    sortOrder: 5,
+  },
+  {
+    id: 'cat_branch_transfer_out',
+    name: 'Branch Vault Transfer Out',
+    direction: 'ISSUED',
+    defaultRemark: 'Inter-branch vault cash transfer out',
+    active: true,
+    sortOrder: 6,
+  },
+  {
+    id: 'cat_teller_eod_surrender',
+    name: 'Teller EOD Cash Surrender',
+    direction: 'LODGED',
+    defaultRemark: 'End-of-day teller cash surrender into vault',
+    active: true,
+    sortOrder: 7,
+  },
+  {
+    id: 'cat_cit_inbound_consignment',
+    name: 'CIT Inbound Consignment',
+    direction: 'LODGED',
+    defaultRemark: 'Sealed CIT inbound cash consignment received',
+    active: true,
+    sortOrder: 8,
+  },
+  {
+    id: 'cat_cbsl_remittance_in',
+    name: 'CBSL Currency Remittance In',
+    direction: 'LODGED',
+    defaultRemark: 'Fresh / fit currency remittance received from CBSL',
+    active: true,
+    sortOrder: 9,
+  },
+  {
+    id: 'cat_atm_residual_return',
+    name: 'ATM Residual Cash Return',
+    direction: 'LODGED',
+    defaultRemark: 'Residual cash returned from ATM purge bin / cassettes',
+    active: true,
+    sortOrder: 10,
+  },
+  {
+    id: 'cat_branch_transfer_in',
+    name: 'Branch Vault Transfer In',
+    direction: 'LODGED',
+    defaultRemark: 'Inter-branch vault cash transfer received',
+    active: true,
+    sortOrder: 11,
+  },
+  {
+    id: 'cat_mutilated_soiled_receipt',
+    name: 'Mutilated / Soiled Note Receipt',
+    direction: 'LODGED',
+    defaultRemark: 'Mutilated or soiled notes lodged to Sundries book',
+    active: true,
+    sortOrder: 12,
+  },
+];
+
+export function getBookMeta(bookType: VaultMovementBookType) {
+  if (bookType === 'ALL') {
+    return {
+      type: 'ALL' as const,
+      label: 'All Vault Books',
+      shortLabel: 'All Books',
+      description: 'Combined movement across Running Cash, New Notes, Coins, and Sundries',
+      denominations: LKR_SUNDRY_DENOMINATIONS,
+      kind: 'mixed' as const,
+    };
+  }
   return VAULT_BOOKS.find((b) => b.type === bookType) || VAULT_BOOKS[0];
+}
+
+export interface MovementBookSection {
+  bookType: VaultBookType;
+  label: string;
+  shortLabel: string;
+  totalLkr: number;
+  counts: DenominationCounts;
+}
+
+export function getMovementBookBreakdown(movement: VaultMovement): MovementBookSection[] {
+  if (movement.books) {
+    const sections: MovementBookSection[] = [];
+    for (const book of VAULT_BOOKS) {
+      const counts = normalizeDenominationCounts(book.type, movement.books[book.type]);
+      const totalLkr = calculateBookTotalLkr(book.type, counts);
+      if (totalLkr > 0) {
+        sections.push({
+          bookType: book.type,
+          label: book.label,
+          shortLabel: book.shortLabel,
+          totalLkr,
+          counts,
+        });
+      }
+    }
+    if (sections.length > 0) return sections;
+  }
+
+  if (movement.bookType !== 'ALL') {
+    const meta = getBookMeta(movement.bookType);
+    const counts = normalizeDenominationCounts(movement.bookType, movement.denominations);
+    return [
+      {
+        bookType: movement.bookType,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        totalLkr: calculateBookTotalLkr(movement.bookType, counts),
+        counts,
+      },
+    ];
+  }
+
+  return [];
+}
+
+export function getMovementBookShortLabel(movement: VaultMovement): string {
+  const sections = getMovementBookBreakdown(movement);
+  if (sections.length === 0) {
+    return getBookMeta(movement.bookType).shortLabel;
+  }
+  if (sections.length === 1) {
+    return sections[0].shortLabel;
+  }
+  return sections.map((s) => s.shortLabel).join(' + ');
 }
 
 export function getDenominationsForBook(bookType: VaultBookType): readonly number[] {
@@ -270,6 +436,23 @@ export function aggregateApprovedMovementsByBook(
 
   for (const m of movements) {
     if (m.status !== 'APPROVED') continue;
+    if (m.books) {
+      for (const book of VAULT_BOOKS) {
+        const target = m.direction === 'ISSUED' ? issued[book.type] : lodged[book.type];
+        const source = m.books[book.type];
+        if (!source) continue;
+        for (const d of book.denominations) {
+          const key = String(d);
+          const qty = Number(source[key] ?? 0);
+          if (Number.isFinite(qty) && qty > 0) {
+            target[key] = (target[key] || 0) + Math.floor(qty);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (m.bookType === 'ALL') continue;
     const target = m.direction === 'ISSUED' ? issued[m.bookType] : lodged[m.bookType];
     if (!target) continue;
     for (const d of getDenominationsForBook(m.bookType)) {

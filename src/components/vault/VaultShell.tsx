@@ -25,6 +25,7 @@ import {
   ExtensionBranchBalance,
   FourBookCounts,
   TellerCashBag,
+  TransactionCategory,
   VaultBranch,
   VaultMovement,
   VaultRole,
@@ -38,6 +39,7 @@ import {
   subscribeToExtensionBalancesForParent,
   subscribeToOpeningBalance,
   subscribeToTellerCashBags,
+  subscribeToTransactionCategories,
 } from '../../services/vaultService';
 import {
   aggregateApprovedMovementsByBook,
@@ -110,6 +112,7 @@ export const VaultShell: React.FC = () => {
   const [dailyBalance, setDailyBalance] = useState<DailyBalanceRecord | null>(null);
   const [extensionBalances, setExtensionBalances] = useState<ExtensionBranchBalance[]>([]);
   const [tellerCashBags, setTellerCashBags] = useState<TellerCashBag[]>([]);
+  const [transactionCategories, setTransactionCategories] = useState<TransactionCategory[]>([]);
   const [openingBooks, setOpeningBooks] = useState<FourBookCounts>(createEmptyFourBookCounts);
   const [openingSourceLabel, setOpeningSourceLabel] = useState<string>('Loading opening balance...');
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -254,6 +257,15 @@ export const VaultShell: React.FC = () => {
         setSyncError(err);
         setBranchesLoaded(true);
       }
+    );
+    return () => unsub();
+  }, []);
+
+  // Subscribe to Super Admin managed transaction categories & auto-loaded remarks
+  useEffect(() => {
+    const unsub = subscribeToTransactionCategories(
+      (list) => setTransactionCategories(list),
+      () => {}
     );
     return () => unsub();
   }, []);
@@ -837,6 +849,7 @@ export const VaultShell: React.FC = () => {
                   user={effectiveActor}
                   selectedDate={selectedDate}
                   isDayClosed={isDayClosed}
+                  categories={transactionCategories}
                   onSubmitted={() => setActiveTab('overview')}
                 />
               )}
@@ -884,7 +897,11 @@ export const VaultShell: React.FC = () => {
               )}
 
               {activeTab === 'admin' && isAdmin && (
-                <AdminDirectoryView actor={effectiveActor} branches={branches} />
+                <AdminDirectoryView
+                  actor={effectiveActor}
+                  branches={branches}
+                  categories={transactionCategories}
+                />
               )}
             </>
           )}

@@ -37,6 +37,7 @@ import {
   formatLkr,
   formatPieces,
   getBookMeta,
+  getMovementBookShortLabel,
   normalizeFourBookCounts,
   normalizeTellerNumber,
   VAULT_BOOKS,
@@ -1370,7 +1371,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                   <th className="py-2.5 px-4">Ref / Category</th>
                   <th className="py-2.5 px-3">Book</th>
                   <th className="py-2.5 px-3">Direction</th>
-                  <th className="py-2.5 px-3">Counterparty</th>
+                  <th className="py-2.5 px-3">Teller Number</th>
                   <th className="py-2.5 px-3 text-right">Amount (LKR)</th>
                   <th className="py-2.5 px-3">Governance Trail</th>
                   <th className="py-2.5 px-4">Status</th>
@@ -1386,7 +1387,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                       <div className="text-[11px] text-slate-500">{m.category}</div>
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap text-slate-700 dark:text-slate-300">
-                      {getBookMeta(m.bookType).shortLabel}
+                      {getMovementBookShortLabel(m)}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
                       <span

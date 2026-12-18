@@ -122,7 +122,8 @@
         "branchCode": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "branchName": { "type": "string", "maxLength": 120 },
         "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "bookType": { "type": "string", "enum": ["RUNNING_CASH", "NEW_NOTES", "COINS", "SUNDRIES"] },
+        "bookType": { "type": "string", "enum": ["RUNNING_CASH", "NEW_NOTES", "COINS", "SUNDRIES", "ALL"] },
+        "books": { "type": ["object", "null"] },
         "direction": { "type": "string", "enum": ["ISSUED", "LODGED"] },
         "category": { "type": "string", "maxLength": 80 },
         "referenceNo": { "type": "string", "maxLength": 64 },
@@ -252,6 +253,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "branchCode", "date", "action", "actorUid", "actorName", "actorEmployeeId", "actorRole", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "TransactionCategory": {
+      "title": "Transaction Category & Default Remark",
+      "description": "Super Admin managed movement category and auto-populated remark template",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "direction": { "type": "string", "enum": ["ISSUED", "LODGED", "BOTH"] },
+        "defaultRemark": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": ["number", "null"] },
+        "createdByUid": { "type": ["string", "null"], "maxLength": 128 },
+        "createdByName": { "type": ["string", "null"], "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "direction", "defaultRemark", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -290,6 +309,10 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/VaultAuditLog" },
       "description": "Append-only audit trail for all vault operations"
+    },
+    "/transaction_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/TransactionCategory" },
+      "description": "Super Admin managed transaction categories and auto-loaded remarks for vault cash movements"
     }
   }
 }

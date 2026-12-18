@@ -386,7 +386,7 @@ service cloud.firestore {
           'status', 'makerUid', 'makerName', 'makerEmployeeId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'branchCode', 'branchName', 'date', 'bookType', 'direction',
+          'id', 'branchCode', 'branchName', 'date', 'bookType', 'books', 'direction',
           'category', 'referenceNo', 'counterparty', 'remarks', 'denominations', 'totalAmount',
           'status', 'makerUid', 'makerName', 'makerEmployeeId', 'makerEmail', 'makerRole', 'actedAsRole',
           'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
@@ -397,13 +397,25 @@ service cloud.firestore {
         && isValidBranchCode(data.branchCode)
         && data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 120
         && isValidDateStr(data.date)
-        && data.bookType in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES']
+        && data.bookType in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES', 'ALL']
         && data.direction in ['ISSUED', 'LODGED']
         && data.category is string && data.category.size() > 0 && data.category.size() <= 80
         && data.referenceNo is string && data.referenceNo.size() > 0 && data.referenceNo.size() <= 64
         && data.counterparty is string && data.counterparty.size() > 0 && data.counterparty.size() <= 120
         && (!('remarks' in data) || data.remarks == null || (data.remarks is string && data.remarks.size() <= 500))
-        && isValidDenomMapForBook(data.bookType, data.denominations)
+        && (
+          (
+            data.bookType == 'ALL'
+            && 'books' in data
+            && isValidBooksMap(data.books, false)
+            && data.denominations is map
+            && data.denominations.size() == 0
+          ) || (
+            data.bookType in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES']
+            && isValidDenomMapForBook(data.bookType, data.denominations)
+            && (!('books' in data) || data.books == null || isValidBooksMap(data.books, false))
+          )
+        )
         && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount > 0
         && data.status in ['PENDING', 'RECOMMENDED', 'APPROVED', 'REJECTED']
         && data.makerUid is string && data.makerUid.size() > 0 && data.makerUid.size() <= 128
@@ -430,7 +442,7 @@ service cloud.firestore {
       return isValidId(data.get('id', ''))
         && isValidBranchCode(data.get('branchCode', ''))
         && isValidDateStr(data.get('date', ''))
-        && data.get('bookType', '') in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES']
+        && data.get('bookType', '') in ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES', 'ALL']
         && data.get('direction', '') in ['ISSUED', 'LODGED']
         && data.get('status', '') in ['RECOMMENDED', 'APPROVED', 'REJECTED']
         && (data.get('totalAmount', 0) is int || data.get('totalAmount', 0) is float) && data.get('totalAmount', 0) > 0
@@ -560,6 +572,26 @@ service cloud.firestore {
         && (!('issuedByName' in data) || data.issuedByName == null || (data.issuedByName is string && data.issuedByName.size() <= 120))
         && (!('issuedByEmployeeId' in data) || data.issuedByEmployeeId == null || (data.issuedByEmployeeId is string && data.issuedByEmployeeId.size() <= 40))
         && (!('issuedAt' in data) || data.issuedAt == null || data.issuedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransactionCategory(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'direction', 'defaultRemark', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'direction', 'defaultRemark', 'active',
+          'sortOrder', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.direction in ['ISSUED', 'LODGED', 'BOTH']
+        && data.defaultRemark is string && data.defaultRemark.size() <= 500
+        && data.active is bool
+        && (!('sortOrder' in data) || data.sortOrder == null || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000))
+        && (!('createdByUid' in data) || data.createdByUid == null || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdByName' in data) || data.createdByName == null || (data.createdByName is string && data.createdByName.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1185,6 +1217,29 @@ service cloud.firestore {
           (isActiveUser() && incoming().branchCode == 'SYSTEM' && incoming().action in ['USER_LOGIN', 'USER_LOGOUT'])
         );
       allow update, delete: if false;
+    }
+
+    // Super Admin Managed Transaction Categories & Auto-Loaded Remarks
+    match /transaction_categories/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(categoryId)
+        && isSuperAdmin()
+        && isValidTransactionCategory(incoming())
+        && incoming().id == categoryId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(categoryId)
+        && isSuperAdmin()
+        && isValidTransactionCategory(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn()
+        && isValidId(categoryId)
+        && isSuperAdmin();
     }
   }
 }

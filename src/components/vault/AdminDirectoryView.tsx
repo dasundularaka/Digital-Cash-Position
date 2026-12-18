@@ -7,31 +7,47 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Tag,
+  Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { VaultBranch, VaultRole, VaultUserProfile } from '../../types/vault';
+import {
+  TransactionCategory,
+  TransactionCategoryDirection,
+  VaultBranch,
+  VaultRole,
+  VaultUserProfile,
+} from '../../types/vault';
 import {
   adminCreateVaultUser,
   adminUpdateVaultUser,
+  deleteTransactionCategory,
   isActorSuperAdmin,
   normalizeBranchCode,
   ProjectDbSyncResult,
+  saveTransactionCategory,
   saveVaultBranch,
+  seedDefaultTransactionCategories,
   subscribeToVaultUsers,
   syncUsersFromProjectDatabase,
   SYSTEM_OWNER_EMAIL,
 } from '../../services/vaultService';
-import { getRoleLabel } from '../../utils/vaultMath';
+import { DEFAULT_TRANSACTION_CATEGORIES, getRoleLabel } from '../../utils/vaultMath';
 
 interface AdminDirectoryViewProps {
   actor: VaultUserProfile;
   branches: VaultBranch[];
+  categories?: TransactionCategory[];
 }
 
-export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, branches }) => {
+export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
+  actor,
+  branches,
+  categories = [],
+}) => {
   const [users, setUsers] = useState<VaultUserProfile[]>([]);
-  const [tab, setTab] = useState<'users' | 'branches'>('users');
+  const [tab, setTab] = useState<'users' | 'branches' | 'categories'>('users');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const actorIsSuperAdmin = isActorSuperAdmin(actor);
@@ -84,6 +100,20 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
   const [bActive, setBActive] = useState(true);
   const [savingBranch, setSavingBranch] = useState(false);
   const [branchFormError, setBranchFormError] = useState<string | null>(null);
+
+  // Super Admin Transaction Category & Remark State
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catDirection, setCatDirection] = useState<TransactionCategoryDirection>('ISSUED');
+  const [catRemark, setCatRemark] = useState('');
+  const [catSortOrder, setCatSortOrder] = useState('10');
+  const [catActive, setCatActive] = useState(true);
+  const [savingCategory, setSavingCategory] = useState(false);
+  const [catFormError, setCatFormError] = useState<string | null>(null);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
+  const [busyCategoryId, setBusyCategoryId] = useState<string | null>(null);
+  const [seedingCategories, setSeedingCategories] = useState(false);
 
   useEffect(() => {
     const unsub = subscribeToVaultUsers(branches, setUsers, setErrorMsg);
@@ -311,6 +341,78 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
     }
   };
 
+  const openAddCategoryModal = () => {
+    setCatFormError(null);
+    setEditingCatId(null);
+    setCatName('');
+    setCatDirection('ISSUED');
+    setCatRemark('');
+    setCatSortOrder(String((categories.length + 1) * 10));
+    setCatActive(true);
+    setShowCategoryModal(true);
+  };
+
+  const openEditCategoryModal = (cat: TransactionCategory) => {
+    setCatFormError(null);
+    setEditingCatId(cat.id);
+    setCatName(cat.name);
+    setCatDirection(cat.direction);
+    setCatRemark(cat.defaultRemark || '');
+    setCatSortOrder(String(cat.sortOrder ?? 100));
+    setCatActive(cat.active !== false);
+    setShowCategoryModal(true);
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatFormError(null);
+    setSavingCategory(true);
+    try {
+      await saveTransactionCategory({
+        actor,
+        category: {
+          id: editingCatId || undefined,
+          name: catName,
+          direction: catDirection,
+          defaultRemark: catRemark,
+          active: catActive,
+          sortOrder: Number(catSortOrder) || 100,
+        },
+      });
+      setShowCategoryModal(false);
+      setEditingCatId(null);
+    } catch (err) {
+      setCatFormError(err instanceof Error ? err.message : 'Failed to save category.');
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const handleDeleteCategory = async (cat: TransactionCategory) => {
+    setErrorMsg(null);
+    setBusyCategoryId(cat.id);
+    try {
+      await deleteTransactionCategory({ actor, category: cat });
+      setConfirmDeleteCatId(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete category.');
+    } finally {
+      setBusyCategoryId(null);
+    }
+  };
+
+  const handleSeedDefaultCategories = async () => {
+    setErrorMsg(null);
+    setSeedingCategories(true);
+    try {
+      await seedDefaultTransactionCategories({ actor, existingCategories: categories });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load default categories.');
+    } finally {
+      setSeedingCategories(false);
+    }
+  };
+
   const isTargetProtectedSuperAdmin = (u: VaultUserProfile) =>
     !actorIsSuperAdmin &&
     (u.role === 'SUPER_ADMIN' || u.email.toLowerCase().trim() === SYSTEM_OWNER_EMAIL);
@@ -362,6 +464,20 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               <Building2 className="w-3.5 h-3.5" />
               <span>Branches ({branches.length})</span>
             </button>
+            {actorIsSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setTab('categories')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  tab === 'categories'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>Categories ({categories.length})</span>
+              </button>
+            )}
           </div>
 
           {tab === 'users' ? (
@@ -389,7 +505,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                 <span>Add Staff</span>
               </button>
             </div>
-          ) : (
+          ) : tab === 'branches' ? (
             <button
               type="button"
               onClick={openAddBranchModal}
@@ -398,6 +514,28 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               <Plus className="w-3.5 h-3.5" />
               <span>Add Branch</span>
             </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {categories.length < DEFAULT_TRANSACTION_CATEGORIES.length && (
+                <button
+                  type="button"
+                  disabled={seedingCategories}
+                  onClick={handleSeedDefaultCategories}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${seedingCategories ? 'animate-spin' : ''}`} />
+                  <span>{seedingCategories ? 'Loading...' : 'Load Default Presets'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openAddCategoryModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Category</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -652,6 +790,119 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
               </div>
             );
           })}
+        </div>
+      )}
+
+      {tab === 'categories' && actorIsSuperAdmin && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/40 dark:bg-slate-950/20">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Transaction Categories &amp; Auto-Loaded Remarks
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Super Admins can add, edit, or delete categories and default remarks. Selecting a category in Record Movement automatically loads its remark.
+              </p>
+            </div>
+          </div>
+
+          {categories.length === 0 ? (
+            <div className="p-8 text-center space-y-3">
+              <div className="text-xs text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                No custom categories are saved in Firestore yet (built-in default categories are currently active). Click <strong>Load Default Presets</strong> to customize existing categories or <strong>Add Category</strong> to create a new one.
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-950/30">
+                    <th className="py-2.5 px-4">Category Name</th>
+                    <th className="py-2.5 px-3">Direction</th>
+                    <th className="py-2.5 px-3">Auto-Loaded Remark</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {categories.map((cat) => (
+                    <tr key={cat.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
+                        {cat.name}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px] font-semibold">
+                        <span
+                          className={
+                            cat.direction === 'ISSUED'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : cat.direction === 'LODGED'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-indigo-700 dark:text-indigo-400'
+                          }
+                        >
+                          {cat.direction === 'BOTH' ? 'ISSUED & LODGED' : cat.direction}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300 max-w-md">
+                        {cat.defaultRemark || <span className="text-slate-400">No default remark</span>}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            cat.active !== false
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {cat.active !== false ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        {confirmDeleteCatId === cat.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCatId(null)}
+                              className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyCategoryId === cat.id}
+                              onClick={() => handleDeleteCategory(cat)}
+                              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              {busyCategoryId === cat.id ? 'Deleting...' : 'Confirm Delete'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditCategoryModal(cat)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCatId(cat.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -1232,6 +1483,109 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({ actor, b
                 className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {savingBranch ? 'Saving...' : 'Save Branch'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add/Edit Transaction Category Modal (Super Admin Only) */}
+      {showCategoryModal && actorIsSuperAdmin && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveCategory}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {editingCatId ? 'Edit Transaction Category' : 'Add Transaction Category'}
+            </h3>
+
+            {catFormError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                {catFormError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Category Name</label>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder="e.g. Teller Opening Till Issue"
+                className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Movement Direction</label>
+                <select
+                  value={catDirection}
+                  onChange={(e) => setCatDirection(e.target.value as TransactionCategoryDirection)}
+                  className="w-full min-h-[40px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="ISSUED">Issued (-)</option>
+                  <option value="LODGED">Lodged (+)</option>
+                  <option value="BOTH">Both Directions</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Sort Order</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={catSortOrder}
+                  onChange={(e) => setCatSortOrder(e.target.value)}
+                  className="w-full min-h-[40px] px-3 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Auto-Loaded Remark
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={catRemark}
+                onChange={(e) => setCatRemark(e.target.value)}
+                placeholder="Remark text automatically populated when this category is selected..."
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catActive}
+                onChange={(e) => setCatActive(e.target.checked)}
+                className="w-4 h-4 accent-teal-600"
+              />
+              <span>Category Active</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCatFormError(null);
+                  setShowCategoryModal(false);
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCategory}
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                {savingCategory ? 'Saving...' : 'Save Category'}
               </button>
             </div>
           </form>

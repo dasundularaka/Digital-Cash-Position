@@ -31,10 +31,13 @@ import {
   FourBookCounts,
   MovementDirection,
   TellerCashBag,
+  TransactionCategory,
+  TransactionCategoryDirection,
   VaultAuditLog,
   VaultBookType,
   VaultBranch,
   VaultMovement,
+  VaultMovementBookType,
   VaultOpeningBalance,
   VaultRole,
   VaultUserProfile,
@@ -43,13 +46,16 @@ import {
   calculateBookTotalLkr,
   calculateFourBooksTotalLkr,
   createEmptyFourBookCounts,
+  DEFAULT_TRANSACTION_CATEGORIES,
   generateVerificationHash,
   getBookMeta,
+  getMovementBookShortLabel,
   getRoleLabel,
   getTodayDateStr,
   normalizeDenominationCounts,
   normalizeFourBookCounts,
   normalizeTellerNumber,
+  VAULT_BOOKS,
 } from '../utils/vaultMath';
 import { sanitizeFirestoreData } from '../utils/firestoreUtils';
 import { showIslandError, showIslandSuccess, showIslandWarning } from '../utils/dynamicIslandBus';
@@ -449,6 +455,51 @@ export function subscribeToTellerCashBags(
   );
 }
 
+export function subscribeToTransactionCategories(
+  onData: (categories: TransactionCategory[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  const q = query(collection(db, 'transaction_categories'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, any>;
+          return {
+            id: String(data.id || d.id),
+            name: String(data.name || ''),
+            direction: (data.direction === 'ISSUED' || data.direction === 'LODGED' || data.direction === 'BOTH'
+              ? data.direction
+              : 'BOTH') as TransactionCategoryDirection,
+            defaultRemark: String(data.defaultRemark || ''),
+            active: data.active !== false,
+            sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : null,
+            createdByUid: data.createdByUid || null,
+            createdByName: data.createdByName || null,
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+          } as TransactionCategory;
+        })
+        .sort((a, b) => {
+          const ao = typeof a.sortOrder === 'number' ? a.sortOrder : 9999;
+          const bo = typeof b.sortOrder === 'number' ? b.sortOrder : 9999;
+          if (ao !== bo) return ao - bo;
+          return a.name.localeCompare(b.name);
+        });
+      onData(list);
+    },
+    (err) => {
+      const msg = formatFirebaseActionError(
+        err,
+        'Failed to load transaction categories.',
+        'Transaction Categories'
+      );
+      onError?.(msg);
+    }
+  );
+}
+
 export function subscribeToBranchAuditLogs(
   branchCode: string,
   dateFilter: string | null,
@@ -613,19 +664,206 @@ export async function saveBranchOpeningBalance(params: {
   }
 }
 
+export async function saveTransactionCategory(params: {
+  actor: VaultUserProfile;
+  category: {
+    id?: string;
+    name: string;
+    direction: TransactionCategoryDirection;
+    defaultRemark: string;
+    active?: boolean;
+    sortOrder?: number | null;
+  };
+}): Promise<TransactionCategory> {
+  if (!isActorSuperAdmin(params.actor)) {
+    throw new Error('Only Super Admins can add or edit transaction categories.');
+  }
+  const cleanName = params.category.name.trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Category name is required.');
+  }
+  const cleanRemark = (params.category.defaultRemark || '').trim().slice(0, 500);
+  const isEdit = Boolean(params.category.id);
+  const id = params.category.id || makeDocId('cat');
+  const sortOrder =
+    typeof params.category.sortOrder === 'number' && Number.isFinite(params.category.sortOrder)
+      ? Math.max(0, Math.min(10000, Math.floor(params.category.sortOrder)))
+      : 100;
+
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, 'transaction_categories', id), {
+        name: cleanName,
+        direction: params.category.direction,
+        defaultRemark: cleanRemark,
+        active: params.category.active !== false,
+        sortOrder,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'transaction_categories', id), {
+        id,
+        name: cleanName,
+        direction: params.category.direction,
+        defaultRemark: cleanRemark,
+        active: params.category.active !== false,
+        sortOrder,
+        createdByUid: params.actor.uid.slice(0, 128),
+        createdByName: (params.actor.fullName || 'Super Admin').trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await appendVaultAuditLog({
+      branchCode: params.actor.branchCode || 'SYSTEM',
+      date: getTodayDateStr(),
+      action: isEdit ? 'CATEGORY_UPDATED' : 'CATEGORY_CREATED',
+      actor: params.actor,
+      targetType: 'transaction_category',
+      targetId: id,
+      summary: `${isEdit ? 'Updated' : 'Added'} transaction category "${cleanName}" (${params.category.direction})`,
+    });
+
+    showIslandSuccess(
+      `Transaction category "${cleanName}" ${isEdit ? 'updated' : 'added'}.`,
+      isEdit ? 'Category Updated' : 'Category Added'
+    );
+
+    return {
+      id,
+      name: cleanName,
+      direction: params.category.direction,
+      defaultRemark: cleanRemark,
+      active: params.category.active !== false,
+      sortOrder,
+    };
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to save transaction category.',
+      'Transaction Category'
+    );
+    showIslandError(msg, 'Category Save Failed');
+    throw new Error(msg);
+  }
+}
+
+export async function deleteTransactionCategory(params: {
+  actor: VaultUserProfile;
+  category: TransactionCategory;
+}): Promise<void> {
+  if (!isActorSuperAdmin(params.actor)) {
+    throw new Error('Only Super Admins can delete transaction categories.');
+  }
+  try {
+    await deleteDoc(doc(db, 'transaction_categories', params.category.id));
+    await appendVaultAuditLog({
+      branchCode: params.actor.branchCode || 'SYSTEM',
+      date: getTodayDateStr(),
+      action: 'CATEGORY_DELETED',
+      actor: params.actor,
+      targetType: 'transaction_category',
+      targetId: params.category.id,
+      summary: `Deleted transaction category "${params.category.name}"`,
+    });
+    showIslandWarning(`Deleted category "${params.category.name}".`, 'Category Deleted');
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to delete transaction category.',
+      'Delete Category'
+    );
+    showIslandError(msg, 'Delete Failed');
+    throw new Error(msg);
+  }
+}
+
+export async function seedDefaultTransactionCategories(params: {
+  actor: VaultUserProfile;
+  existingCategories: TransactionCategory[];
+}): Promise<number> {
+  if (!isActorSuperAdmin(params.actor)) {
+    throw new Error('Only Super Admins can load default transaction categories.');
+  }
+  const existingNames = new Set(
+    params.existingCategories.map((c) => c.name.trim().toLowerCase())
+  );
+  const missing = DEFAULT_TRANSACTION_CATEGORIES.filter(
+    (c) => !existingNames.has(c.name.trim().toLowerCase())
+  );
+  if (missing.length === 0) return 0;
+
+  try {
+    const batch = writeBatch(db);
+    for (const cat of missing) {
+      batch.set(doc(db, 'transaction_categories', cat.id), {
+        id: cat.id,
+        name: cat.name,
+        direction: cat.direction,
+        defaultRemark: cat.defaultRemark,
+        active: true,
+        sortOrder: cat.sortOrder ?? 100,
+        createdByUid: params.actor.uid.slice(0, 128),
+        createdByName: (params.actor.fullName || 'Super Admin').trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    showIslandSuccess(
+      `Loaded ${missing.length} default transaction categor${missing.length === 1 ? 'y' : 'ies'}.`,
+      'Default Categories Loaded'
+    );
+    return missing.length;
+  } catch (error) {
+    const msg = formatFirebaseActionError(
+      error,
+      'Failed to load default transaction categories.',
+      'Load Defaults'
+    );
+    showIslandError(msg, 'Load Failed');
+    throw new Error(msg);
+  }
+}
+
 export async function createVaultMovement(params: {
   actor: VaultUserProfile;
   date: string;
-  bookType: VaultBookType;
+  bookType?: VaultMovementBookType;
+  books?: FourBookCounts;
   direction: MovementDirection;
   category: string;
   referenceNo: string;
   counterparty: string;
   remarks?: string;
-  denominations: DenominationCounts;
+  denominations?: DenominationCounts;
 }): Promise<VaultMovement> {
-  const normalizedDenoms = normalizeDenominationCounts(params.bookType, params.denominations);
-  const totalAmount = calculateBookTotalLkr(params.bookType, normalizedDenoms);
+  let resolvedBookType: VaultMovementBookType = params.bookType || 'RUNNING_CASH';
+  let resolvedBooks: FourBookCounts | undefined;
+  let normalizedDenoms: DenominationCounts = {};
+  let totalAmount = 0;
+
+  if (params.books) {
+    resolvedBooks = normalizeFourBookCounts(params.books);
+    totalAmount = calculateFourBooksTotalLkr(resolvedBooks);
+    const activeBooks = VAULT_BOOKS.filter(
+      (b) => calculateBookTotalLkr(b.type, resolvedBooks![b.type]) > 0
+    ).map((b) => b.type);
+    if (activeBooks.length === 1) {
+      resolvedBookType = activeBooks[0];
+      normalizedDenoms = resolvedBooks[activeBooks[0]];
+    } else {
+      resolvedBookType = 'ALL';
+      normalizedDenoms = {};
+    }
+  } else {
+    const singleBook = (resolvedBookType === 'ALL' ? 'RUNNING_CASH' : resolvedBookType) as VaultBookType;
+    resolvedBookType = singleBook;
+    normalizedDenoms = normalizeDenominationCounts(singleBook, params.denominations);
+    totalAmount = calculateBookTotalLkr(singleBook, normalizedDenoms);
+  }
+
   if (totalAmount <= 0) {
     throw new Error('Total movement amount must be greater than LKR 0.00.');
   }
@@ -636,7 +874,8 @@ export async function createVaultMovement(params: {
     branchCode: params.actor.branchCode.slice(0, 24),
     branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
     date: params.date,
-    bookType: params.bookType,
+    bookType: resolvedBookType,
+    ...(resolvedBooks ? { books: resolvedBooks } : {}),
     direction: params.direction,
     category: params.category.trim().slice(0, 80),
     referenceNo: params.referenceNo.trim().slice(0, 64),
@@ -665,6 +904,8 @@ export async function createVaultMovement(params: {
     reviewedAt: null,
   };
 
+  const booksLabel = getMovementBookShortLabel(movement);
+
   try {
     await setDoc(doc(db, 'vault_movements', id), sanitizeFirestoreData(movement));
     await appendVaultAuditLog({
@@ -674,12 +915,12 @@ export async function createVaultMovement(params: {
       actor: params.actor,
       targetType: 'vault_movement',
       targetId: id,
-      summary: `${params.direction} ${getBookMeta(params.bookType).shortLabel} (${params.referenceNo}) submitted for Supervisor recommendation`,
+      summary: `${params.direction} ${booksLabel} (${params.referenceNo}) submitted`,
       amountLkr: totalAmount,
     });
     showIslandSuccess(
-      `${params.direction} movement (${params.referenceNo}) submitted for Supervisor recommendation.`,
-      'Submitted to Supervisor'
+      `${params.direction} movement (${params.referenceNo}) submitted.`,
+      'Movement Submitted'
     );
     return movement;
   } catch (error) {
@@ -723,7 +964,7 @@ export async function recommendVaultMovement(params: {
       actor: supervisor,
       targetType: 'vault_movement',
       targetId: movement.id,
-      summary: `Recommended ${movement.direction} ${getBookMeta(movement.bookType).shortLabel} (${movement.referenceNo}) for Manager approval`,
+      summary: `Recommended ${movement.direction} ${getMovementBookShortLabel(movement)} (${movement.referenceNo}) for Manager approval`,
       amountLkr: movement.totalAmount,
     });
 
@@ -778,7 +1019,7 @@ export async function approveVaultMovement(params: {
       actor: checker,
       targetType: 'vault_movement',
       targetId: movement.id,
-      summary: `Approved ${movement.direction} ${getBookMeta(movement.bookType).shortLabel} (${movement.referenceNo})`,
+      summary: `Approved ${movement.direction} ${getMovementBookShortLabel(movement)} (${movement.referenceNo})`,
       amountLkr: movement.totalAmount,
     });
 

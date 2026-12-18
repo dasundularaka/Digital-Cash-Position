@@ -21,8 +21,8 @@ import {
   formatFirestoreTimestamp,
   formatLkr,
   formatPieces,
-  getBookMeta,
   getDayOfWeekName,
+  getMovementBookShortLabel,
 } from '../../utils/vaultMath';
 import { finalizeAndLockEodRegister } from '../../services/vaultService';
 
@@ -803,7 +803,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                     <th className="py-1.5 px-2.5 text-left">Ref No</th>
                     <th className="py-1.5 px-2 text-left">Book</th>
                     <th className="py-1.5 px-2 text-left">Direction</th>
-                    <th className="py-1.5 px-2 text-left">Category &amp; Counterparty</th>
+                    <th className="py-1.5 px-2 text-left">Category &amp; Teller Number</th>
                     <th className="py-1.5 px-2 text-left">Dual-Control Sign-Off</th>
                     <th className="py-1.5 px-2.5 text-right">Amount (LKR)</th>
                   </tr>
@@ -822,7 +822,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                           {m.referenceNo}
                         </td>
                         <td className="py-1.5 px-2 whitespace-nowrap">
-                          {getBookMeta(m.bookType).shortLabel}
+                          {getMovementBookShortLabel(m)}
                         </td>
                         <td className="py-1.5 px-2 font-semibold whitespace-nowrap">
                           {m.direction}
