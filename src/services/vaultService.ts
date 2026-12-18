@@ -22,7 +22,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, firebaseConfig, getProjectFirestore } from '../firebase/config';
+import { auth, db, firebaseConfig, getProjectFirestore } from '../firebase/config';
 import { handleFirestoreError, OperationType } from '../firebase/errors';
 import {
   BranchPeriodReportData,
@@ -910,7 +910,21 @@ export async function createVaultMovement(params: {
   counterparty: string;
   remarks?: string;
   denominations?: DenominationCounts;
+  onErrorDetail?: (message: string) => void;
 }): Promise<VaultMovement> {
+  const currentAuthUser = auth.currentUser;
+  if (!currentAuthUser) {
+    throw new Error('Your sign-in session expired. Please sign in again before submitting.');
+  }
+  if (currentAuthUser.uid !== params.actor.uid) {
+    throw new Error('Active staff profile does not match your signed-in account. Please refresh and sign in again.');
+  }
+
+  const cleanDate = (params.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Select a valid business date (YYYY-MM-DD) before submitting.');
+  }
+
   let resolvedBookType: VaultMovementBookType = params.bookType || 'RUNNING_CASH';
   let resolvedBooks: FourBookCounts | undefined;
   let normalizedDenoms: DenominationCounts = {};
@@ -954,7 +968,7 @@ export async function createVaultMovement(params: {
     throw new Error('Teller Number is required.');
   }
 
-  if (totalAmount <= 0) {
+  if (totalAmount <= 0 || !Number.isFinite(totalAmount)) {
     throw new Error('Total movement amount must be greater than LKR 0.00.');
   }
 
@@ -966,7 +980,7 @@ export async function createVaultMovement(params: {
     id,
     branchCode: cleanBranchCode,
     branchName: ((params.actor.branchName || '').trim() || cleanBranchCode).slice(0, 120),
-    date: params.date,
+    date: cleanDate,
     bookType: resolvedBookType,
     ...(resolvedBooks ? { books: resolvedBooks } : {}),
     direction: params.direction,
@@ -977,10 +991,10 @@ export async function createVaultMovement(params: {
     denominations: normalizedDenoms,
     totalAmount,
     status: 'PENDING',
-    makerUid: params.actor.uid.slice(0, 128),
+    makerUid: currentAuthUser.uid.slice(0, 128),
     makerName: ((params.actor.fullName || '').trim() || 'Staff Member').slice(0, 120),
     makerEmployeeId: ((params.actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
-    makerEmail: (params.actor.email || '').trim().slice(0, 160),
+    makerEmail: (currentAuthUser.email || params.actor.email || '').trim().slice(0, 160),
     makerRole: cleanMakerRole,
     actedAsRole: cleanActedAsRole,
     supervisorUid: null,
@@ -1003,7 +1017,7 @@ export async function createVaultMovement(params: {
     await setDoc(doc(db, 'vault_movements', id), sanitizeFirestoreData(movement));
     await appendVaultAuditLog({
       branchCode: cleanBranchCode,
-      date: params.date,
+      date: cleanDate,
       action: 'MOVEMENT_SUBMITTED',
       actor: params.actor,
       targetType: 'vault_movement',
@@ -1019,10 +1033,56 @@ export async function createVaultMovement(params: {
   } catch (error) {
     const baseMsg = formatFirebaseActionError(error, 'Failed to submit vault movement.', 'Record Movement');
     const isPerm = baseMsg.includes('Security Rule Rejection');
-    const diag = isPerm
-      ? ` [Role: ${cleanMakerRole}, ActedAs: ${cleanActedAsRole}, Branch: ${cleanBranchCode}, Date: ${params.date}]`
-      : '';
-    showIslandError(`${baseMsg}${diag}`, 'Submission Blocked');
+    let fullMsg = baseMsg;
+
+    if (isPerm) {
+      let userDocDiag = 'unknown';
+      let dayDocDiag = 'unknown';
+      let plainHint = '';
+      try {
+        const userSnap = await getDoc(doc(db, 'users', currentAuthUser.uid));
+        if (!userSnap.exists()) {
+          userDocDiag = 'MISSING';
+        } else {
+          const ud = userSnap.data() as Record<string, any>;
+          userDocDiag = `role=${String(ud.role ?? 'MISSING')},active=${String(ud.active ?? 'MISSING')},branch=${String(ud.branchCode ?? 'NONE')}`;
+          if (ud.active === false) {
+            plainHint = ' Your staff profile is inactive (active: false) in the database.';
+          }
+        }
+      } catch {
+        userDocDiag = 'READ_DENIED';
+      }
+
+      try {
+        const daySnap = await getDoc(doc(db, 'daily_balances', `${cleanBranchCode}_${cleanDate}`));
+        if (!daySnap.exists()) {
+          dayDocDiag = 'NONE';
+        } else {
+          const dd = daySnap.data() as Record<string, any>;
+          const st = dd.status === undefined ? 'NO_STATUS_FIELD' : String(dd.status);
+          dayDocDiag = st;
+          if (st === 'CLOSED') {
+            plainHint = ` Business date ${cleanDate} is already CLOSED for branch ${cleanBranchCode}.`;
+          }
+        }
+      } catch {
+        dayDocDiag = 'READ_DENIED';
+      }
+
+      const authEmail = (currentAuthUser.email || '').trim().toLowerCase();
+      const verified = Boolean(currentAuthUser.emailVerified);
+      if (!plainHint && !verified && authEmail === SYSTEM_OWNER_EMAIL) {
+        plainHint = ' Your Email/Password session is unverified; sign in with Google if your user record is not yet set to SUPER_ADMIN.';
+      }
+
+      const diag = ` [DB: ${firebaseConfig.firestoreDatabaseId}, Verified: ${verified}, UserDoc: (${userDocDiag}), Day: ${dayDocDiag}, Book: ${resolvedBookType}, Total: ${totalAmount}, Role: ${cleanMakerRole}, Branch: ${cleanBranchCode}, Date: ${cleanDate}]`;
+      fullMsg = `${baseMsg}${plainHint}${diag}`;
+      console.error('RecordMovement Permission Diagnostic:', fullMsg);
+    }
+
+    params.onErrorDetail?.(fullMsg);
+    showIslandError(fullMsg, 'Submission Blocked');
     handleFirestoreError(error, OperationType.CREATE, `vault_movements/${id}`);
   }
 }

@@ -40,7 +40,7 @@ service cloud.firestore {
     function isVerifiedAuthEmail() {
       return isSignedIn()
         && ('email' in request.auth.token)
-        && request.auth.token.email != null
+        && request.auth.token.email is string
         && request.auth.token.get('email_verified', false) == true;
     }
 
@@ -146,7 +146,7 @@ service cloud.firestore {
 
     function isDayClosed(branchCode, date) {
       return exists(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date)))
-        && get(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date))).data.status == 'CLOSED';
+        && get(/databases/$(database)/documents/daily_balances/$(dailyBalanceDocId(branchCode, date))).data.get('status', '') == 'CLOSED';
     }
 
     function preProvisionedUserDocId(emailLower) {
@@ -670,7 +670,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidBranchLink(incoming())
-        && incoming().branchCode == existing().branchCode
+        && incoming().branchCode == existing().get('branchCode', branchCode)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'branchCode', 'branchName', 'parentBranchCode', 'active', 'updatedAt'
         ])
@@ -682,7 +682,7 @@ service cloud.firestore {
     match /extension_balances/{balanceId} {
       allow get: if isValidId(balanceId) && (
         isVaultAdmin() ||
-        (resource != null && (isBranchUser(existing().parentBranchCode) || canAccessBranch(existing().branchCode))) ||
+        (resource != null && (isBranchUser(existing().get('parentBranchCode', '')) || canAccessBranch(existing().get('branchCode', '')))) ||
         (
           resource == null &&
           isActiveUser() &&
@@ -693,8 +693,8 @@ service cloud.firestore {
       );
       allow list: if isVaultAdmin() || (
         isActiveUser() && (
-          existing().parentBranchCode == myUserData().get('branchCode', '') ||
-          canAccessBranch(existing().branchCode)
+          existing().get('parentBranchCode', '') == myUserData().get('branchCode', '') ||
+          canAccessBranch(existing().get('branchCode', ''))
         )
       );
 
@@ -838,9 +838,9 @@ service cloud.firestore {
             && incoming().get('active', true) == true
             && !isProtectedSuperAdminTarget(incoming())
             && exists(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower())))
-            && get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.email == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('email', '') == request.auth.token.email.lower()
             && get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('active', true) != false
-            && incoming().role == get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.role
+            && incoming().role == get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('role', '')
             && incoming().get('branchCode', '') == get(/databases/$(database)/documents/users/$(preProvisionedUserDocId(request.auth.token.email.lower()))).data.get('branchCode', '')
           )
         );
@@ -901,11 +901,11 @@ service cloud.firestore {
               incoming().branchCode == existing().get('branchCode', '')
             )
             && (
-              incoming().role == existing().role ||
-              (existing().role in ['admin', 'Admin'] && incoming().role == 'ADMIN') ||
-              (existing().role in ['CHECKER', 'Checker', 'checker', 'BRANCH_MANAGER', 'Branch Manager', 'branch_manager', 'branch manager', 'manager', 'Manager'] && incoming().role == 'MANAGER') ||
-              (existing().role in ['supervisor', 'Supervisor'] && incoming().role == 'SUPERVISOR') ||
-              (existing().role in ['User', 'MAKER', 'Maker', 'maker', 'user', 'employee', 'Employee', 'staff', 'Staff', 'CHIEF_TELLER', 'Chief Teller', 'chief_teller', 'chief teller', 'TELLER', 'Teller', 'teller'] && incoming().role == 'USER')
+              incoming().role == existing().get('role', '') ||
+              (existing().get('role', '') in ['admin', 'Admin'] && incoming().role == 'ADMIN') ||
+              (existing().get('role', '') in ['CHECKER', 'Checker', 'checker', 'BRANCH_MANAGER', 'Branch Manager', 'branch_manager', 'branch manager', 'manager', 'Manager'] && incoming().role == 'MANAGER') ||
+              (existing().get('role', '') in ['supervisor', 'Supervisor'] && incoming().role == 'SUPERVISOR') ||
+              (existing().get('role', '') in ['User', 'MAKER', 'Maker', 'maker', 'user', 'employee', 'Employee', 'staff', 'Staff', 'CHIEF_TELLER', 'Chief Teller', 'chief_teller', 'chief teller', 'TELLER', 'Teller', 'teller'] && incoming().role == 'USER')
             )
           )
         );
@@ -926,7 +926,7 @@ service cloud.firestore {
     // Branch initial opening balances (Running Cash, New Notes, Coins, Sundries & Unserviceable)
     match /vault_openings/{branchCode} {
       allow get: if isValidBranchCode(branchCode) && (isVaultAdmin() || canAccessBranch(branchCode));
-      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+      allow list: if isVaultAdmin() || canAccessBranch(existing().get('branchCode', ''));
       allow create: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidVaultOpening(incoming())
@@ -939,7 +939,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidVaultOpening(incoming())
-        && incoming().branchCode == existing().branchCode
+        && incoming().branchCode == existing().get('branchCode', branchCode)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'branchName', 'effectiveDate', 'books', 'totalLkr', 'updatedByUid', 'updatedByName', 'updatedAt'
         ])
@@ -950,8 +950,9 @@ service cloud.firestore {
             isUserForBranch(branchCode)
             && !isDayClosed(branchCode, incoming().effectiveDate)
             && (
-              existing().totalLkr == 0 ||
+              existing().get('totalLkr', 0) == 0 ||
               (
+                'books' in existing() &&
                 (!('RUNNING_CASH' in existing().books) || isBookOpeningUpdateAllowed(existing().books.RUNNING_CASH, incoming().books.RUNNING_CASH)) &&
                 (!('NEW_NOTES' in existing().books) || isBookOpeningUpdateAllowed(existing().books.NEW_NOTES, incoming().books.NEW_NOTES)) &&
                 (!('COINS' in existing().books) || isBookOpeningUpdateAllowed(existing().books.COINS, incoming().books.COINS)) &&
@@ -965,8 +966,8 @@ service cloud.firestore {
 
     // Multi-Tier Vault Cash Movements (User Submit -> Supervisor Recommend -> Manager Approve)
     match /vault_movements/{movementId} {
-      allow get: if isValidId(movementId) && (isVaultAdmin() || canAccessBranch(existing().branchCode));
-      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+      allow get: if isValidId(movementId) && (isVaultAdmin() || canAccessBranch(existing().get('branchCode', '')));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().get('branchCode', ''));
 
       // Active USER (or SUPER_ADMIN) submits PENDING movement on an open day
       allow create: if isSignedIn()
@@ -1059,7 +1060,7 @@ service cloud.firestore {
           canAccessBranch(balanceId[0 : balanceId.size() - 11])
         )
       );
-      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+      allow list: if isVaultAdmin() || canAccessBranch(existing().get('branchCode', ''));
 
       // Manager (or Super Admin) locks EOD register directly, or User saves draft/count
       allow create: if isSignedIn()
@@ -1200,8 +1201,8 @@ service cloud.firestore {
 
     // Non-denominated Teller Cash Bags (Held & Carried Over Daily Until Issued Out from Vault)
     match /teller_cash_bags/{bagId} {
-      allow get: if isValidId(bagId) && (isVaultAdmin() || (resource != null && canAccessBranch(existing().branchCode)));
-      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+      allow get: if isValidId(bagId) && (isVaultAdmin() || (resource != null && canAccessBranch(existing().get('branchCode', ''))));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().get('branchCode', ''));
 
       allow create: if isSignedIn()
         && isValidId(bagId)
@@ -1251,8 +1252,8 @@ service cloud.firestore {
 
     // Append-only Audit Trail
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && (isVaultAdmin() || canAccessBranch(existing().branchCode));
-      allow list: if isVaultAdmin() || canAccessBranch(existing().branchCode);
+      allow get: if isValidId(logId) && (isVaultAdmin() || canAccessBranch(existing().get('branchCode', '')));
+      allow list: if isVaultAdmin() || canAccessBranch(existing().get('branchCode', ''));
       allow create: if isSignedIn()
         && isValidId(logId)
         && isValidAuditLog(incoming())

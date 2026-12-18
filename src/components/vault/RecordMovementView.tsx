@@ -182,6 +182,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
   const executeMovementSubmit = async () => {
     setSubmitting(true);
     setErrorMsg(null);
+    let detailedError: string | null = null;
     try {
       await createVaultMovement({
         actor: user,
@@ -192,6 +193,9 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
         referenceNo,
         counterparty: tellerNumber.trim().toUpperCase(),
         remarks,
+        onErrorDetail: (msg) => {
+          detailedError = msg;
+        },
       });
 
       setBooks(createEmptyFourBookCounts());
@@ -209,7 +213,10 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       );
       onSubmitted();
     } catch (err) {
-      setErrorMsg(extractReadableFirebaseError(err, 'Could not submit movement.', 'Record Movement'));
+      setErrorMsg(
+        detailedError ||
+          extractReadableFirebaseError(err, 'Could not submit movement.', 'Record Movement')
+      );
     } finally {
       setSubmitting(false);
     }
