@@ -71,6 +71,45 @@ const FIRESTORE_ADMIN_ROLES = new Set([
   ...FIRESTORE_SUPER_ADMIN_ROLES,
 ]);
 
+const FIRESTORE_MANAGER_ROLES = new Set([
+  'MANAGER',
+  'CHECKER',
+  'BRANCH_MANAGER',
+  'Branch Manager',
+  'manager',
+  'Manager',
+  'checker',
+  'Checker',
+  'branch_manager',
+  'branch manager',
+]);
+
+const FIRESTORE_SUPERVISOR_ROLES = new Set([
+  'SUPERVISOR',
+  'supervisor',
+  'Supervisor',
+]);
+
+const FIRESTORE_USER_ROLES = new Set([
+  'USER',
+  'User',
+  'MAKER',
+  'Maker',
+  'user',
+  'maker',
+  'employee',
+  'Employee',
+  'staff',
+  'Staff',
+  'CHIEF_TELLER',
+  'Chief Teller',
+  'chief_teller',
+  'chief teller',
+  'TELLER',
+  'Teller',
+  'teller',
+]);
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<VaultUserProfile | null>(null);
@@ -95,14 +134,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         docId: snap.id,
       };
 
+      const rawFullNameEmpty = raw.fullName == null || raw.fullName === '';
+      const rawEmpIdEmpty = raw.employeeId == null || raw.employeeId === '';
+      const rawBranchNameEmpty = raw.branchName == null || raw.branchName === '';
+
       const needsSync =
         raw.uid !== user.uid ||
         !raw.id ||
-        !raw.fullName ||
-        !raw.employeeId ||
+        rawFullNameEmpty ||
+        rawEmpIdEmpty ||
         (!raw.email && Boolean(emailLower)) ||
         (Boolean(mapped.branchCode) && raw.branchCode !== mapped.branchCode) ||
-        (Boolean(mapped.branchName) && !raw.branchName) ||
+        (Boolean(mapped.branchName) && rawBranchNameEmpty) ||
         raw.active !== mapped.active ||
         raw.role !== mapped.role;
 
@@ -114,20 +157,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const patch: Record<string, any> = {
           uid: user.uid,
           id: user.uid,
-          fullName: mapped.fullName,
-          employeeId: mapped.employeeId,
           role: mapped.role,
           active: mapped.active,
           updatedAt: new Date().toISOString(),
         };
+        if (rawFullNameEmpty && mapped.fullName) {
+          patch.fullName = mapped.fullName.slice(0, 120);
+        }
+        if (rawEmpIdEmpty && mapped.employeeId) {
+          patch.employeeId = mapped.employeeId.slice(0, 40);
+        }
         if (!raw.email && emailLower) {
-          patch.email = emailLower;
+          patch.email = emailLower.slice(0, 160);
         }
-        if (mapped.branchCode) {
-          patch.branchCode = mapped.branchCode;
+        if (mapped.branchCode && raw.branchCode !== mapped.branchCode) {
+          patch.branchCode = mapped.branchCode.slice(0, 24);
         }
-        if (mapped.branchName) {
-          patch.branchName = mapped.branchName;
+        if (rawBranchNameEmpty && mapped.branchName) {
+          patch.branchName = mapped.branchName.slice(0, 120);
         }
         try {
           await updateDoc(userRef, patch);
@@ -140,7 +187,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? rawIsSuperAdmin || (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified)
               : mapped.role === 'ADMIN'
               ? rawIsAdmin
-              : rawRole === mapped.role;
+              : mapped.role === 'MANAGER'
+              ? FIRESTORE_MANAGER_ROLES.has(rawRole)
+              : mapped.role === 'SUPERVISOR'
+              ? FIRESTORE_SUPERVISOR_ROLES.has(rawRole)
+              : FIRESTORE_USER_ROLES.has(rawRole);
           const rawBranchExact = typeof raw.branchCode === 'string' ? raw.branchCode.trim() : '';
           const branchMatchesFirestore =
             mapped.role === 'ADMIN' ||

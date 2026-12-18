@@ -23,6 +23,7 @@ import {
   adminCreateVaultUser,
   adminUpdateVaultUser,
   deleteTransactionCategory,
+  extractReadableFirebaseError,
   isActorSuperAdmin,
   normalizeBranchCode,
   ProjectDbSyncResult,
@@ -197,7 +198,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           setShowAddUser(false);
           resetAddUserForm();
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Could not create user.');
+          setErrorMsg(extractReadableFirebaseError(err, 'Could not create user.', 'Add User'));
         } finally {
           setCreatingUser(false);
         }
@@ -242,7 +243,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           });
           setSyncResult(res);
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Failed to sync users from database.');
+          setErrorMsg(extractReadableFirebaseError(err, 'Failed to sync users from database.', 'Database Sync'));
         } finally {
           setSyncingDb(false);
         }
@@ -282,7 +283,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           setEditingUser(null);
           setGrantingAccessMode(false);
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Update failed.');
+          setErrorMsg(extractReadableFirebaseError(err, 'Update failed.', 'Update Staff Profile'));
         } finally {
           setSavingUser(false);
         }
@@ -415,7 +416,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           setBParentBranchCode('');
           setBActive(true);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Branch save failed.';
+          const msg = extractReadableFirebaseError(err, 'Branch save failed.', 'Save Branch');
           setBranchFormError(msg);
           setErrorMsg(msg);
         } finally {
@@ -483,7 +484,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           setShowCategoryModal(false);
           setEditingCatId(null);
         } catch (err) {
-          setCatFormError(err instanceof Error ? err.message : 'Failed to save category.');
+          setCatFormError(extractReadableFirebaseError(err, 'Failed to save category.', 'Transaction Category'));
         } finally {
           setSavingCategory(false);
         }
@@ -508,7 +509,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
         try {
           await deleteTransactionCategory({ actor, category: cat });
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Failed to delete category.');
+          setErrorMsg(extractReadableFirebaseError(err, 'Failed to delete category.', 'Delete Category'));
         } finally {
           setBusyCategoryId(null);
         }
@@ -532,7 +533,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
         try {
           await seedDefaultTransactionCategories({ actor, existingCategories: categories });
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Failed to load default categories.');
+          setErrorMsg(extractReadableFirebaseError(err, 'Failed to load default categories.', 'Load Defaults'));
         } finally {
           setSeedingCategories(false);
         }

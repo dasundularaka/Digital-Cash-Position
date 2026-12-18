@@ -98,7 +98,12 @@ service cloud.firestore {
 
     function isUserForBranch(branchCode) {
       return isSuperAdmin() || (
-        canAccessBranch(branchCode) && myVaultRole() in ['USER', 'MAKER', 'user', 'maker', 'employee', 'staff']
+        canAccessBranch(branchCode) && myVaultRole() in [
+          'USER', 'User', 'MAKER', 'Maker',
+          'CHIEF_TELLER', 'Chief Teller', 'TELLER', 'Teller',
+          'user', 'maker', 'employee', 'Employee', 'staff', 'Staff',
+          'chief_teller', 'chief teller', 'teller'
+        ]
       );
     }
 
@@ -111,17 +116,21 @@ service cloud.firestore {
     function isManagerForBranch(branchCode) {
       return isSuperAdmin() || (
         canAccessBranch(branchCode) && myVaultRole() in [
-          'MANAGER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
-          'manager', 'Manager', 'checker'
+          'MANAGER', 'CHECKER', 'Checker', 'BRANCH_MANAGER', 'Branch Manager',
+          'manager', 'Manager', 'checker', 'branch_manager', 'branch manager'
         ]
       );
     }
 
     function isVaultOperatorForBranch(branchCode) {
-      return isSuperAdmin() || (
+      return isVaultAdmin() || (
         canAccessBranch(branchCode) && myVaultRole() in [
-          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'MAKER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
-          'user', 'supervisor', 'manager', 'admin', 'maker', 'checker', 'employee', 'staff'
+          'USER', 'User', 'SUPERVISOR', 'Supervisor', 'MANAGER', 'Manager',
+          'ADMIN', 'Admin', 'MAKER', 'Maker', 'CHECKER', 'Checker',
+          'BRANCH_MANAGER', 'Branch Manager', 'CHIEF_TELLER', 'Chief Teller', 'TELLER', 'Teller',
+          'user', 'supervisor', 'manager', 'admin', 'maker', 'checker',
+          'branch_manager', 'branch manager', 'chief_teller', 'chief teller', 'teller',
+          'employee', 'Employee', 'staff', 'Staff'
         ]
       );
     }
@@ -249,11 +258,13 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'role'])
         && data.email is string && data.email.size() > 0 && data.email.size() <= 160
         && data.role in [
-          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN',
-          'MAKER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
+          'USER', 'User', 'SUPERVISOR', 'Supervisor', 'MANAGER', 'Manager',
+          'ADMIN', 'Admin', 'SUPER_ADMIN', 'MAKER', 'Maker', 'CHECKER', 'Checker',
+          'BRANCH_MANAGER', 'Branch Manager', 'CHIEF_TELLER', 'Chief Teller', 'TELLER', 'Teller',
           'super_admin', 'Super Admin', 'superadmin', 'SuperAdmin',
-          'admin', 'Admin', 'supervisor', 'Supervisor', 'manager', 'Manager', 'checker', 'maker',
-          'user', 'employee', 'staff'
+          'admin', 'supervisor', 'manager', 'checker', 'maker',
+          'branch_manager', 'branch manager', 'chief_teller', 'chief teller', 'teller',
+          'user', 'employee', 'Employee', 'staff', 'Staff'
         ]
         && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128))
         && (!('docId' in data) || data.docId == null || (data.docId is string && data.docId.size() > 0 && data.docId.size() <= 128))
@@ -659,7 +670,10 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidBranchCode(branchCode)
         && isValidBranchLink(incoming())
-        && incoming().branchCode == branchCode
+        && incoming().branchCode == existing().branchCode
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'branchCode', 'branchName', 'parentBranchCode', 'active', 'updatedAt'
+        ])
         && isVaultAdmin();
       allow delete: if isVaultAdmin();
     }
@@ -724,6 +738,13 @@ service cloud.firestore {
           // Chief Teller (USER) or Super Admin updates/resubmits extension balance -> returns to PENDING authorization
           (
             isUserForBranch(existing().branchCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'branchName', 'books', 'totalLkr', 'remarks', 'status',
+              'submittedByUid', 'submittedByName', 'submittedByEmployeeId', 'submittedByEmail', 'submittedAt',
+              'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+              'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt',
+              'updatedAt'
+            ])
             && incoming().status == 'PENDING'
             && incoming().submittedByUid == request.auth.uid
             && incoming().submittedAt == request.time
@@ -882,9 +903,9 @@ service cloud.firestore {
             && (
               incoming().role == existing().role ||
               (existing().role in ['admin', 'Admin'] && incoming().role == 'ADMIN') ||
-              (existing().role in ['CHECKER', 'checker', 'manager', 'Manager'] && incoming().role == 'MANAGER') ||
+              (existing().role in ['CHECKER', 'Checker', 'checker', 'BRANCH_MANAGER', 'Branch Manager', 'branch_manager', 'branch manager', 'manager', 'Manager'] && incoming().role == 'MANAGER') ||
               (existing().role in ['supervisor', 'Supervisor'] && incoming().role == 'SUPERVISOR') ||
-              (existing().role in ['MAKER', 'maker', 'user', 'employee', 'staff'] && incoming().role == 'USER')
+              (existing().role in ['User', 'MAKER', 'Maker', 'maker', 'user', 'employee', 'Employee', 'staff', 'Staff', 'CHIEF_TELLER', 'Chief Teller', 'chief_teller', 'chief teller', 'TELLER', 'Teller', 'teller'] && incoming().role == 'USER')
             )
           )
         );
@@ -931,10 +952,10 @@ service cloud.firestore {
             && (
               existing().totalLkr == 0 ||
               (
-                isBookOpeningUpdateAllowed(existing().books.RUNNING_CASH, incoming().books.RUNNING_CASH) &&
-                isBookOpeningUpdateAllowed(existing().books.NEW_NOTES, incoming().books.NEW_NOTES) &&
-                isBookOpeningUpdateAllowed(existing().books.COINS, incoming().books.COINS) &&
-                isBookOpeningUpdateAllowed(existing().books.SUNDRIES, incoming().books.SUNDRIES)
+                (!('RUNNING_CASH' in existing().books) || isBookOpeningUpdateAllowed(existing().books.RUNNING_CASH, incoming().books.RUNNING_CASH)) &&
+                (!('NEW_NOTES' in existing().books) || isBookOpeningUpdateAllowed(existing().books.NEW_NOTES, incoming().books.NEW_NOTES)) &&
+                (!('COINS' in existing().books) || isBookOpeningUpdateAllowed(existing().books.COINS, incoming().books.COINS)) &&
+                (!('SUNDRIES' in existing().books) || isBookOpeningUpdateAllowed(existing().books.SUNDRIES, incoming().books.SUNDRIES))
               )
             )
           )
@@ -1264,6 +1285,9 @@ service cloud.firestore {
         && isValidTransactionCategory(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'direction', 'defaultRemark', 'active', 'sortOrder', 'updatedAt'
+        ])
         && incoming().updatedAt == request.time;
       allow delete: if isSignedIn()
         && isValidId(categoryId)
@@ -1274,10 +1298,20 @@ service cloud.firestore {
     match /systemConfig/{configId} {
       allow get: if configId == 'appRelease';
       allow list: if false;
-      allow create, update: if isSignedIn()
+      allow create: if isSignedIn()
         && configId == 'appRelease'
         && isSuperAdmin()
-        && isValidAppRelease(incoming());
+        && isValidAppRelease(incoming())
+        && incoming().id == configId;
+      allow update: if isSignedIn()
+        && configId == 'appRelease'
+        && isSuperAdmin()
+        && isValidAppRelease(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version', 'buildTime', 'commitSha', 'releaseNotes',
+          'forceImmediate', 'broadcastId', 'updatedAt', 'updatedBy'
+        ]);
       allow delete: if false;
     }
   }

@@ -103,6 +103,59 @@ export function formatFirebaseActionError(
   return raw || fallback;
 }
 
+export function extractReadableFirebaseError(
+  error: unknown,
+  fallback: string,
+  contextLabel?: string
+): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; path?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        const formatted = formatFirebaseActionError(parsed.error, fallback, contextLabel);
+        return parsed.path && formatted.includes('Security Rule Rejection')
+          ? `${formatted} (Path: ${parsed.path})`
+          : formatted;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return formatFirebaseActionError(error, fallback, contextLabel);
+}
+
+export function sanitizeVaultRole(role?: string | null): VaultRole {
+  const r = String(role || '').trim();
+  const rl = r.toLowerCase();
+  if (
+    r === 'SUPER_ADMIN' ||
+    rl === 'super_admin' ||
+    rl === 'super admin' ||
+    rl === 'superadmin'
+  ) {
+    return 'SUPER_ADMIN';
+  }
+  if (r === 'ADMIN' || rl === 'admin') {
+    return 'ADMIN';
+  }
+  if (
+    r === 'MANAGER' ||
+    rl === 'manager' ||
+    r === 'BRANCH_MANAGER' ||
+    rl === 'branch_manager' ||
+    rl === 'branch manager' ||
+    r === 'CHECKER' ||
+    rl === 'checker'
+  ) {
+    return 'MANAGER';
+  }
+  if (r === 'SUPERVISOR' || rl === 'supervisor') {
+    return 'SUPERVISOR';
+  }
+  return 'USER';
+}
+
 export function makePreProvisionedUserDocId(email: string): string {
   const clean = email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
   return `pre_${clean}`;
@@ -184,10 +237,15 @@ export function mapRawUserToVaultProfile(
   } else if (
     rawRole === 'USER' ||
     rawRole === 'MAKER' ||
+    rawRole === 'CHIEF_TELLER' ||
+    rawRole === 'TELLER' ||
     rawRoleLower === 'user' ||
     rawRoleLower === 'maker' ||
     rawRoleLower === 'employee' ||
-    rawRoleLower === 'staff'
+    rawRoleLower === 'staff' ||
+    rawRoleLower === 'chief_teller' ||
+    rawRoleLower === 'chief teller' ||
+    rawRoleLower === 'teller'
   ) {
     role = 'USER';
   }
@@ -222,23 +280,23 @@ export async function appendVaultAuditLog(params: {
 }): Promise<void> {
   const safeBranch = normalizeBranchCode(params.branchCode) || 'SYSTEM';
   const id = makeDocId('aud');
-  const actualRole = params.actor.actualRole || params.actor.role;
-  const actedAsRole = params.actor.role;
+  const actualRole = sanitizeVaultRole(params.actor.actualRole || params.actor.role);
+  const actedAsRole = sanitizeVaultRole(params.actor.role);
 
   const payload = sanitizeFirestoreData({
     id,
     branchCode: safeBranch.slice(0, 24),
     date: params.date || getTodayDateStr(),
-    action: params.action.trim().slice(0, 64),
+    action: (params.action.trim() || 'ACTION').slice(0, 64),
     actorUid: params.actor.uid.slice(0, 128),
-    actorName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
-    actorEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    actorName: ((params.actor.fullName || '').trim() || 'Staff Member').slice(0, 120),
+    actorEmployeeId: ((params.actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
     actorEmail: (params.actor.email || '').trim().slice(0, 160),
-    actorRole: String(actualRole).slice(0, 32),
-    actedAsRole: String(actedAsRole).slice(0, 32),
-    targetType: params.targetType.trim().slice(0, 40),
-    targetId: params.targetId.trim().slice(0, 128),
-    summary: params.summary.trim().slice(0, 500),
+    actorRole: actualRole,
+    actedAsRole,
+    targetType: (params.targetType.trim() || 'record').slice(0, 40),
+    targetId: (params.targetId.trim() || id).slice(0, 128),
+    summary: (params.summary.trim() || 'Vault operation recorded').slice(0, 500),
     amountLkr: typeof params.amountLkr === 'number' ? params.amountLkr : null,
     createdAt: serverTimestamp(),
   });
@@ -640,30 +698,34 @@ export async function saveBranchOpeningBalance(params: {
   books: FourBookCounts;
   actor: VaultUserProfile;
 }): Promise<void> {
+  const cleanBranchCode = normalizeBranchCode(params.branchCode).slice(0, 24);
+  if (!cleanBranchCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanBranchCode)) {
+    throw new Error('Select a valid branch before saving opening stock.');
+  }
   const normalized = normalizeFourBookCounts(params.books);
   const totalLkr = calculateFourBooksTotalLkr(normalized);
-  const path = `vault_openings/${params.branchCode}`;
+  const path = `vault_openings/${cleanBranchCode}`;
 
   try {
-    await setDoc(doc(db, 'vault_openings', params.branchCode), {
-      branchCode: params.branchCode.slice(0, 24),
-      branchName: (params.branchName || params.branchCode).trim().slice(0, 120),
+    await setDoc(doc(db, 'vault_openings', cleanBranchCode), {
+      branchCode: cleanBranchCode,
+      branchName: ((params.branchName || '').trim() || cleanBranchCode).slice(0, 120),
       effectiveDate: params.effectiveDate,
       books: normalized,
       totalLkr,
       updatedByUid: params.actor.uid.slice(0, 128),
-      updatedByName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
+      updatedByName: ((params.actor.fullName || '').trim() || 'Staff Member').slice(0, 120),
       updatedAt: serverTimestamp(),
     });
 
     await appendVaultAuditLog({
-      branchCode: params.branchCode,
+      branchCode: cleanBranchCode,
       date: params.effectiveDate,
       action: 'OPENING_INITIALIZED',
       actor: params.actor,
       targetType: 'vault_opening',
-      targetId: params.branchCode,
-      summary: `Set baseline opening vault stock for ${params.branchCode} (as ${getRoleLabel(params.actor.role)})`,
+      targetId: cleanBranchCode,
+      summary: `Set baseline opening vault stock for ${cleanBranchCode} (as ${getRoleLabel(params.actor.role)})`,
       amountLkr: totalLkr,
     });
 
@@ -719,7 +781,7 @@ export async function saveTransactionCategory(params: {
         active: params.category.active !== false,
         sortOrder,
         createdByUid: params.actor.uid.slice(0, 128),
-        createdByName: (params.actor.fullName || 'Super Admin').trim().slice(0, 120),
+        createdByName: ((params.actor.fullName || '').trim() || 'Super Admin').slice(0, 120),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -815,7 +877,7 @@ export async function seedDefaultTransactionCategories(params: {
         active: true,
         sortOrder: cat.sortOrder ?? 100,
         createdByUid: params.actor.uid.slice(0, 128),
-        createdByName: (params.actor.fullName || 'Super Admin').trim().slice(0, 120),
+        createdByName: ((params.actor.fullName || '').trim() || 'Super Admin').slice(0, 120),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -874,32 +936,53 @@ export async function createVaultMovement(params: {
     totalAmount = calculateBookTotalLkr(singleBook, normalizedDenoms);
   }
 
+  const cleanBranchCode = normalizeBranchCode(params.actor.branchCode).slice(0, 24);
+  if (!cleanBranchCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanBranchCode)) {
+    throw new Error('Select a valid branch before submitting a vault cash movement.');
+  }
+
+  const cleanCategory = (params.category || '').trim().slice(0, 80);
+  if (!cleanCategory) {
+    throw new Error('Transaction Category is required.');
+  }
+  const cleanReferenceNo = (params.referenceNo || '').trim().slice(0, 64);
+  if (!cleanReferenceNo) {
+    throw new Error('Voucher / Reference No is required.');
+  }
+  const cleanCounterparty = (params.counterparty || '').trim().slice(0, 120);
+  if (!cleanCounterparty) {
+    throw new Error('Teller Number is required.');
+  }
+
   if (totalAmount <= 0) {
     throw new Error('Total movement amount must be greater than LKR 0.00.');
   }
 
   const id = makeDocId('mov');
+  const cleanMakerRole = sanitizeVaultRole(params.actor.actualRole || params.actor.role);
+  const cleanActedAsRole = sanitizeVaultRole(params.actor.role);
+
   const movement: VaultMovement = {
     id,
-    branchCode: params.actor.branchCode.slice(0, 24),
-    branchName: (params.actor.branchName || params.actor.branchCode).trim().slice(0, 120),
+    branchCode: cleanBranchCode,
+    branchName: ((params.actor.branchName || '').trim() || cleanBranchCode).slice(0, 120),
     date: params.date,
     bookType: resolvedBookType,
     ...(resolvedBooks ? { books: resolvedBooks } : {}),
     direction: params.direction,
-    category: params.category.trim().slice(0, 80),
-    referenceNo: params.referenceNo.trim().slice(0, 64),
-    counterparty: params.counterparty.trim().slice(0, 120),
+    category: cleanCategory,
+    referenceNo: cleanReferenceNo,
+    counterparty: cleanCounterparty,
     remarks: (params.remarks || '').trim().slice(0, 500),
     denominations: normalizedDenoms,
     totalAmount,
     status: 'PENDING',
     makerUid: params.actor.uid.slice(0, 128),
-    makerName: (params.actor.fullName || 'Staff Member').trim().slice(0, 120),
-    makerEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    makerName: ((params.actor.fullName || '').trim() || 'Staff Member').slice(0, 120),
+    makerEmployeeId: ((params.actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
     makerEmail: (params.actor.email || '').trim().slice(0, 160),
-    makerRole: String(params.actor.actualRole || params.actor.role).slice(0, 32),
-    actedAsRole: String(params.actor.role).slice(0, 32),
+    makerRole: cleanMakerRole,
+    actedAsRole: cleanActedAsRole,
     supervisorUid: null,
     supervisorName: null,
     supervisorEmployeeId: null,
@@ -919,23 +1002,27 @@ export async function createVaultMovement(params: {
   try {
     await setDoc(doc(db, 'vault_movements', id), sanitizeFirestoreData(movement));
     await appendVaultAuditLog({
-      branchCode: params.actor.branchCode,
+      branchCode: cleanBranchCode,
       date: params.date,
       action: 'MOVEMENT_SUBMITTED',
       actor: params.actor,
       targetType: 'vault_movement',
       targetId: id,
-      summary: `${params.direction} ${booksLabel} (${params.referenceNo}) submitted`,
+      summary: `${params.direction} ${booksLabel} (${cleanReferenceNo}) submitted`,
       amountLkr: totalAmount,
     });
     showIslandSuccess(
-      `${params.direction} movement (${params.referenceNo}) submitted.`,
+      `${params.direction} movement (${cleanReferenceNo}) submitted.`,
       'Movement Submitted'
     );
     return movement;
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Failed to submit vault movement.', 'Record Movement');
-    showIslandError(msg, 'Submission Blocked');
+    const baseMsg = formatFirebaseActionError(error, 'Failed to submit vault movement.', 'Record Movement');
+    const isPerm = baseMsg.includes('Security Rule Rejection');
+    const diag = isPerm
+      ? ` [Role: ${cleanMakerRole}, ActedAs: ${cleanActedAsRole}, Branch: ${cleanBranchCode}, Date: ${params.date}]`
+      : '';
+    showIslandError(`${baseMsg}${diag}`, 'Submission Blocked');
     handleFirestoreError(error, OperationType.CREATE, `vault_movements/${id}`);
   }
 }
@@ -960,9 +1047,9 @@ export async function recommendVaultMovement(params: {
   try {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'RECOMMENDED',
-      supervisorUid: supervisor.uid,
-      supervisorName: supervisor.fullName.trim().slice(0, 120),
-      supervisorEmployeeId: supervisor.employeeId.trim().slice(0, 40),
+      supervisorUid: supervisor.uid.slice(0, 128),
+      supervisorName: ((supervisor.fullName || '').trim() || 'Supervisor').slice(0, 120),
+      supervisorEmployeeId: ((supervisor.employeeId || '').trim() || 'SUP').slice(0, 40),
       recommendedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1013,9 +1100,9 @@ export async function approveVaultMovement(params: {
   try {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'APPROVED',
-      checkerUid: checker.uid,
-      checkerName: checker.fullName.trim().slice(0, 120),
-      checkerEmployeeId: checker.employeeId.trim().slice(0, 40),
+      checkerUid: checker.uid.slice(0, 128),
+      checkerName: ((checker.fullName || '').trim() || 'Manager').slice(0, 120),
+      checkerEmployeeId: ((checker.employeeId || '').trim() || 'MGR').slice(0, 40),
       rejectedByRole: null,
       rejectionReason: null,
       reviewedAt: serverTimestamp(),
@@ -1047,7 +1134,7 @@ export async function rejectVaultMovement(params: {
   rejectionReason: string;
 }): Promise<void> {
   const { movement, checker, rejectionReason } = params;
-  const cleanReason = rejectionReason.trim();
+  const cleanReason = rejectionReason.trim().slice(0, 500);
   const superAdminOverride = isActorSuperAdmin(checker);
 
   if (cleanReason.length < 3) {
@@ -1066,10 +1153,10 @@ export async function rejectVaultMovement(params: {
   try {
     await updateDoc(doc(db, 'vault_movements', movement.id), {
       status: 'REJECTED',
-      checkerUid: checker.uid,
-      checkerName: checker.fullName.trim().slice(0, 120),
-      checkerEmployeeId: checker.employeeId.trim().slice(0, 40),
-      rejectedByRole: checker.role,
+      checkerUid: checker.uid.slice(0, 128),
+      checkerName: ((checker.fullName || '').trim() || 'Reviewer').slice(0, 120),
+      checkerEmployeeId: ((checker.employeeId || '').trim() || 'REV').slice(0, 40),
+      rejectedByRole: sanitizeVaultRole(checker.role),
       rejectionReason: cleanReason,
       reviewedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1158,8 +1245,8 @@ export async function finalizeAndLockEodRegister(params: {
       varianceTotalLkr: 0,
       varianceRemarks: cleanRemarks,
       checkerUid: checker.uid.slice(0, 128),
-      checkerName: (checker.fullName || 'Manager').trim().slice(0, 120),
-      checkerEmployeeId: (checker.employeeId || 'MGR').trim().slice(0, 40),
+      checkerName: ((checker.fullName || '').trim() || 'Manager').slice(0, 120),
+      checkerEmployeeId: ((checker.employeeId || '').trim() || 'MGR').slice(0, 40),
       closedAt: serverTimestamp(),
       verificationHash: verificationHash.slice(0, 128),
       updatedAt: serverTimestamp(),
@@ -1171,7 +1258,7 @@ export async function finalizeAndLockEodRegister(params: {
       if (!existingData.date) mutableFields.date = date;
       const existingCreated = existingData.createdAt;
       const hasValidCreatedAt =
-        typeof existingCreated === 'string' ||
+        (typeof existingCreated === 'string' && existingCreated.length > 0 && existingCreated.length <= 64) ||
         typeof existingCreated === 'number' ||
         (existingCreated && typeof existingCreated === 'object' && typeof existingCreated.seconds === 'number');
       if (!hasValidCreatedAt) {
@@ -1314,14 +1401,14 @@ export async function submitExtensionBranchBalance(params: {
   try {
     const existingSnap = await getDoc(docRef);
     const mutableFields = {
-      branchName: (extensionBranch.name || extCode).trim().slice(0, 120),
+      branchName: ((extensionBranch.name || '').trim() || extCode).slice(0, 120),
       books: normalizedBooks,
       totalLkr,
       remarks: params.remarks?.trim().slice(0, 500) || null,
       status: 'PENDING' as const,
       submittedByUid: actor.uid.slice(0, 128),
-      submittedByName: (actor.fullName || 'Chief Teller').trim().slice(0, 120),
-      submittedByEmployeeId: (actor.employeeId || 'STAFF').trim().slice(0, 40),
+      submittedByName: ((actor.fullName || '').trim() || 'Chief Teller').slice(0, 120),
+      submittedByEmployeeId: ((actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
       submittedByEmail: (actor.email || '').trim().slice(0, 160) || null,
       submittedAt: serverTimestamp(),
       supervisorUid: null,
@@ -1401,8 +1488,8 @@ export async function recommendExtensionBranchBalance(params: {
     await updateDoc(doc(db, 'extension_balances', balance.id), {
       status: 'RECOMMENDED',
       supervisorUid: supervisor.uid.slice(0, 128),
-      supervisorName: (supervisor.fullName || 'Supervisor').trim().slice(0, 120),
-      supervisorEmployeeId: (supervisor.employeeId || 'SUP').trim().slice(0, 40),
+      supervisorName: ((supervisor.fullName || '').trim() || 'Supervisor').slice(0, 120),
+      supervisorEmployeeId: ((supervisor.employeeId || '').trim() || 'SUP').slice(0, 40),
       recommendedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1458,8 +1545,8 @@ export async function approveExtensionBranchBalance(params: {
     await updateDoc(doc(db, 'extension_balances', balance.id), {
       status: 'APPROVED',
       checkerUid: checker.uid.slice(0, 128),
-      checkerName: (checker.fullName || 'Manager').trim().slice(0, 120),
-      checkerEmployeeId: (checker.employeeId || 'MGR').trim().slice(0, 40),
+      checkerName: ((checker.fullName || '').trim() || 'Manager').slice(0, 120),
+      checkerEmployeeId: ((checker.employeeId || '').trim() || 'MGR').slice(0, 40),
       rejectedByRole: null,
       rejectionReason: null,
       reviewedAt: serverTimestamp(),
@@ -1518,9 +1605,9 @@ export async function rejectExtensionBranchBalance(params: {
     await updateDoc(doc(db, 'extension_balances', balance.id), {
       status: 'REJECTED',
       checkerUid: checker.uid.slice(0, 128),
-      checkerName: (checker.fullName || 'Reviewer').trim().slice(0, 120),
-      checkerEmployeeId: (checker.employeeId || 'REV').trim().slice(0, 40),
-      rejectedByRole: checker.role,
+      checkerName: ((checker.fullName || '').trim() || 'Reviewer').slice(0, 120),
+      checkerEmployeeId: ((checker.employeeId || '').trim() || 'REV').slice(0, 40),
+      rejectedByRole: sanitizeVaultRole(checker.role),
       rejectionReason: cleanReason.slice(0, 500),
       reviewedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1580,7 +1667,7 @@ export async function lodgeTellerCashBag(params: {
   const bag: TellerCashBag = {
     id,
     branchCode: cleanBranchCode,
-    branchName: (params.branchName || cleanBranchCode).trim().slice(0, 120),
+    branchName: ((params.branchName || '').trim() || cleanBranchCode).slice(0, 120),
     tellerNumber: cleanTeller,
     amountLkr: amount,
     lodgeDate: params.lodgeDate,
@@ -1588,8 +1675,8 @@ export async function lodgeTellerCashBag(params: {
     status: 'HELD',
     issuedDate: null,
     lodgedByUid: params.actor.uid.slice(0, 128),
-    lodgedByName: (params.actor.fullName || 'Vault Officer').trim().slice(0, 120),
-    lodgedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+    lodgedByName: ((params.actor.fullName || '').trim() || 'Vault Officer').slice(0, 120),
+    lodgedByEmployeeId: ((params.actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
     issuedByUid: null,
     issuedByName: null,
     issuedByEmployeeId: null,
@@ -1639,6 +1726,12 @@ export async function issueTellerCashBags(params: {
   if (!cleanBranchCode || activeBags.length === 0) {
     throw new Error('No held cash bags found to issue for this teller.');
   }
+  const earlierIssueBag = activeBags.find((b) => params.issuedDate < b.lodgeDate);
+  if (earlierIssueBag) {
+    throw new Error(
+      `Issue date (${params.issuedDate}) cannot be earlier than cash bag lodge date (${earlierIssueBag.lodgeDate}).`
+    );
+  }
 
   const totalIssued = activeBags.reduce((sum, b) => sum + Number(b.amountLkr || 0), 0);
 
@@ -1649,8 +1742,8 @@ export async function issueTellerCashBags(params: {
         status: 'ISSUED',
         issuedDate: params.issuedDate,
         issuedByUid: params.actor.uid.slice(0, 128),
-        issuedByName: (params.actor.fullName || 'Vault Officer').trim().slice(0, 120),
-        issuedByEmployeeId: (params.actor.employeeId || 'STAFF').trim().slice(0, 40),
+        issuedByName: ((params.actor.fullName || '').trim() || 'Vault Officer').slice(0, 120),
+        issuedByEmployeeId: ((params.actor.employeeId || '').trim() || 'STAFF').slice(0, 40),
         issuedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1746,7 +1839,8 @@ export async function saveVaultBranch(params: {
   const nowIso = new Date().toISOString();
 
   try {
-    await setDoc(
+    const batch = writeBatch(db);
+    batch.set(
       doc(db, 'branches', id),
       sanitizeFirestoreData({
         id,
@@ -1765,19 +1859,19 @@ export async function saveVaultBranch(params: {
     );
 
     if (requestedId && !hasValidRequestedId && requestedId !== id) {
-      await deleteDoc(doc(db, 'branches', requestedId)).catch(() => {});
+      batch.delete(doc(db, 'branches', requestedId));
     }
 
     const prevCode = params.previousBranchCode
       ? normalizeBranchCode(params.previousBranchCode).slice(0, 24)
       : '';
     if (prevCode && prevCode !== cleanCode) {
-      await deleteDoc(doc(db, 'branch_links', prevCode)).catch(() => {});
+      batch.delete(doc(db, 'branch_links', prevCode));
     }
 
     const linkRef = doc(db, 'branch_links', cleanCode);
     if (isExtension && cleanParent) {
-      await setDoc(linkRef, {
+      batch.set(linkRef, {
         branchCode: cleanCode,
         branchName: cleanName,
         parentBranchCode: cleanParent,
@@ -1785,8 +1879,10 @@ export async function saveVaultBranch(params: {
         updatedAt: nowIso,
       });
     } else {
-      await deleteDoc(linkRef).catch(() => {});
+      batch.delete(linkRef);
     }
+
+    await batch.commit();
 
     await appendVaultAuditLog({
       branchCode: cleanCode,
@@ -1815,32 +1911,33 @@ export async function saveVaultBranch(params: {
 }
 
 export async function syncMissingBranchLinks(branches: VaultBranch[]): Promise<void> {
-  const extensions = branches.filter(
-    (b) => b.isExtension && b.parentBranchCode && b.branchCode
-  );
-  if (extensions.length === 0) return;
   const nowIso = new Date().toISOString();
   await Promise.all(
-    extensions.map(async (ext) => {
-      const code = normalizeBranchCode(ext.branchCode).slice(0, 24);
-      const parent = normalizeBranchCode(ext.parentBranchCode).slice(0, 24);
-      if (!code || !parent || code === parent) return;
+    branches.map(async (b) => {
+      const code = normalizeBranchCode(b.branchCode).slice(0, 24);
+      if (!code || !/^[a-zA-Z0-9_-]{1,24}$/.test(code)) return;
+      const isExt = Boolean(b.isExtension && b.parentBranchCode);
+      const parent = isExt ? normalizeBranchCode(b.parentBranchCode).slice(0, 24) : '';
       try {
         const linkRef = doc(db, 'branch_links', code);
         const snap = await getDoc(linkRef);
-        const existing = snap.exists() ? (snap.data() as Record<string, any>) : null;
-        if (
-          !existing ||
-          existing.parentBranchCode !== parent ||
-          existing.active !== (ext.active !== false)
-        ) {
-          await setDoc(linkRef, {
-            branchCode: code,
-            branchName: ext.name.trim().slice(0, 120),
-            parentBranchCode: parent,
-            active: ext.active !== false,
-            updatedAt: nowIso,
-          });
+        if (isExt && parent && code !== parent) {
+          const existing = snap.exists() ? (snap.data() as Record<string, any>) : null;
+          if (
+            !existing ||
+            existing.parentBranchCode !== parent ||
+            existing.active !== (b.active !== false)
+          ) {
+            await setDoc(linkRef, {
+              branchCode: code,
+              branchName: ((b.name || '').trim() || code).slice(0, 120),
+              parentBranchCode: parent,
+              active: b.active !== false,
+              updatedAt: nowIso,
+            });
+          }
+        } else if (snap.exists()) {
+          await deleteDoc(linkRef);
         }
       } catch {
         // Non-admin callers may not write branch_links; fail silently
@@ -2101,12 +2198,13 @@ export async function syncUsersFromProjectDatabase(params: {
         const branchId = String(raw.id || bDoc.id).replace(/[^a-zA-Z0-9_-]/g, '_') || `br_${code.toLowerCase()}`;
         const isExt = Boolean(raw.isExtension && raw.parentBranchCode);
         const parentCode = isExt ? normalizeBranchCode(raw.parentBranchCode).slice(0, 24) : null;
-        await setDoc(
+        const branchBatch = writeBatch(db);
+        branchBatch.set(
           doc(db, 'branches', branchId),
           sanitizeFirestoreData({
             id: branchId,
             branchCode: code,
-            name,
+            name: name.slice(0, 120),
             address: raw.address ? String(raw.address).slice(0, 240) : '',
             telephone: raw.telephone ? String(raw.telephone).slice(0, 40) : '',
             email: raw.email ? String(raw.email).slice(0, 160) : '',
@@ -2119,7 +2217,7 @@ export async function syncUsersFromProjectDatabase(params: {
           { merge: true }
         );
         if (isExt && parentCode) {
-          await setDoc(doc(db, 'branch_links', code), {
+          branchBatch.set(doc(db, 'branch_links', code), {
             branchCode: code,
             branchName: name.slice(0, 120),
             parentBranchCode: parentCode,
@@ -2127,6 +2225,7 @@ export async function syncUsersFromProjectDatabase(params: {
             updatedAt: nowIso,
           });
         }
+        await branchBatch.commit();
         const added: VaultBranch = {
           id: branchId,
           branchCode: code,
@@ -2264,19 +2363,26 @@ export async function adminUpdateVaultUser(params: {
     throw new Error('Access Denied: Admins cannot modify Super Admin accounts or assign the Super Admin role.');
   }
 
-  const targetDocId = params.target.docId || params.target.uid;
+  const targetDocId = (params.target.docId || params.target.uid).slice(0, 128);
+  const cleanUid = params.target.uid.slice(0, 128);
+  const cleanEmpId = ((params.target.employeeId || '').trim() || cleanUid.slice(0, 12)).slice(0, 40);
+  const cleanFullName = ((params.target.fullName || '').trim() || targetEmail || 'Staff Member').slice(0, 120);
+  const cleanBranchCode = normalizeBranchCode(params.target.branchCode).slice(0, 24);
+  const cleanBranchName = ((params.target.branchName || '').trim() || cleanBranchCode).slice(0, 120);
+  const cleanRole = sanitizeVaultRole(params.target.role);
   const path = `users/${targetDocId}`;
   try {
     await updateDoc(doc(db, 'users', targetDocId), {
-      uid: params.target.uid,
-      employeeId: params.target.employeeId.trim(),
-      fullName: params.target.fullName.trim(),
-      name: params.target.fullName.trim(),
-      branchCode: normalizeBranchCode(params.target.branchCode),
-      branchName: params.target.branchName.trim(),
-      branch: params.target.branchName.trim(),
-      role: params.target.role,
-      active: params.target.active,
+      uid: cleanUid,
+      employeeId: cleanEmpId,
+      employeeNumber: cleanEmpId,
+      fullName: cleanFullName,
+      name: cleanFullName,
+      branchCode: cleanBranchCode,
+      branchName: cleanBranchName,
+      branch: cleanBranchName,
+      role: cleanRole,
+      active: Boolean(params.target.active),
       updatedAt: new Date().toISOString(),
     });
 
@@ -2353,8 +2459,13 @@ async function queryCollectionByBranchWithDateFallback<T extends { id?: string; 
         hitCap: snap.size >= rangeLimit,
       };
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (!msg.includes('index') && !msg.includes('failed-precondition')) {
+      if (
+        code !== 'failed-precondition' &&
+        !msg.includes('index') &&
+        !msg.includes('failed-precondition')
+      ) {
         throw err;
       }
     }
@@ -2491,27 +2602,47 @@ export async function fetchPeriodReportData(params: {
       );
 
       for (const code of targetCodes) {
-        const [movRes, balRes, bagSnap, audRes] = await Promise.all([
-          queryCollectionByBranchWithDateFallback<VaultMovement>({
-            collectionName: 'vault_movements',
-            branchValue: code,
-            fromDate: cleanFrom,
-            toDate: cleanTo,
-            isLifetime,
-          }),
-          queryCollectionByBranchWithDateFallback<DailyBalanceRecord>({
-            collectionName: 'daily_balances',
-            branchValue: code,
-            fromDate: cleanFrom,
-            toDate: cleanTo,
-            isLifetime,
-          }),
-          getDocs(
-            query(
-              collection(db, 'teller_cash_bags'),
-              where('branchCode', '==', code),
-              limit(1500)
-            )
+        const isPrimaryBranch = code === branchCode;
+        const wrapSub = <R>(promise: Promise<R>, fallback: R): Promise<R> =>
+          isPrimaryBranch
+            ? promise
+            : promise.catch(() => {
+                truncatedWarnings.push(`Skipped extension ${code} (link/permission pending)`);
+                return fallback;
+              });
+
+        const [movRes, balRes, bagItems, audRes] = await Promise.all([
+          wrapSub(
+            queryCollectionByBranchWithDateFallback<VaultMovement>({
+              collectionName: 'vault_movements',
+              branchValue: code,
+              fromDate: cleanFrom,
+              toDate: cleanTo,
+              isLifetime,
+            }),
+            { items: [] as VaultMovement[], hitCap: false }
+          ),
+          wrapSub(
+            queryCollectionByBranchWithDateFallback<DailyBalanceRecord>({
+              collectionName: 'daily_balances',
+              branchValue: code,
+              fromDate: cleanFrom,
+              toDate: cleanTo,
+              isLifetime,
+            }),
+            { items: [] as DailyBalanceRecord[], hitCap: false }
+          ),
+          wrapSub(
+            getDocs(
+              query(
+                collection(db, 'teller_cash_bags'),
+                where('branchCode', '==', code),
+                limit(1500)
+              )
+            ).then((snap) =>
+              snap.docs.map((d) => ({ ...(d.data() as TellerCashBag), id: (d.data() as any).id || d.id }))
+            ),
+            [] as TellerCashBag[]
           ),
           queryCollectionByBranchWithDateFallback<VaultAuditLog>({
             collectionName: 'audit_logs',
@@ -2530,14 +2661,12 @@ export async function fetchPeriodReportData(params: {
         movRes.items.forEach((m) => movementsMap.set(m.id, m));
         balRes.items.forEach((b) => dailyMap.set(b.id, b));
         audRes.items.forEach((a) => auditMap.set(a.id, a));
-        bagSnap.docs.forEach((d) => {
-          const bag = d.data() as TellerCashBag;
-          const id = bag.id || d.id;
+        bagItems.forEach((bag) => {
           const lodgedInRange = inDateRange(bag.lodgeDate, cleanFrom, cleanTo, isLifetime);
           const issuedInRange = Boolean(bag.issuedDate && inDateRange(bag.issuedDate, cleanFrom, cleanTo, isLifetime));
           const heldDuringRange = bag.status === 'HELD' && bag.lodgeDate <= cleanTo;
           if (isLifetime || lodgedInRange || issuedInRange || heldDuringRange) {
-            bagMap.set(id, { ...bag, id });
+            bagMap.set(bag.id, bag);
           }
         });
       }

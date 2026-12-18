@@ -34,6 +34,7 @@ import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './Confirm
 import {
   createVaultMovement,
   deleteSameDayTellerCashBag,
+  extractReadableFirebaseError,
   issueTellerCashBags,
   lodgeTellerCashBag,
 } from '../../services/vaultService';
@@ -208,7 +209,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
       );
       onSubmitted();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not submit movement.');
+      setErrorMsg(extractReadableFirebaseError(err, 'Could not submit movement.', 'Record Movement'));
     } finally {
       setSubmitting(false);
     }
@@ -224,6 +225,21 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           ? 'This business date is CLOSED & LOCKED. No further movements are permitted.'
           : 'Only User or Super Admin officers can submit vault cash movements.'
       );
+      return;
+    }
+
+    if (!branchCode && !user.branchCode) {
+      setErrorMsg('No active branch is selected for your profile.');
+      return;
+    }
+
+    if (!category.trim()) {
+      setErrorMsg('Please select a valid Transaction Category.');
+      return;
+    }
+
+    if (!referenceNo.trim()) {
+      setErrorMsg('Please enter a Voucher / Reference No.');
       return;
     }
 
@@ -319,7 +335,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
           setBagAmountInput('');
           setBagRemarks('');
         } catch (err) {
-          setBagError(err instanceof Error ? err.message : 'Failed to lodge teller cash bag.');
+          setBagError(extractReadableFirebaseError(err, 'Failed to lodge teller cash bag.', 'Lodge Cash Bag'));
         } finally {
           setSavingBag(false);
         }
@@ -351,7 +367,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
             issuedDate: selectedDate,
           });
         } catch (err) {
-          setBagError(err instanceof Error ? err.message : 'Failed to issue teller cash bag.');
+          setBagError(extractReadableFirebaseError(err, 'Failed to issue teller cash bag.', 'Issue Cash Bag'));
         } finally {
           setBagBusyTellerKey(null);
         }
@@ -381,7 +397,7 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
             bag,
           });
         } catch (err) {
-          setBagError(err instanceof Error ? err.message : 'Failed to remove cash bag entry.');
+          setBagError(extractReadableFirebaseError(err, 'Failed to remove cash bag entry.', 'Remove Cash Bag'));
         } finally {
           setBagBusyTellerKey(null);
         }

@@ -137,7 +137,7 @@ export const VaultShell: React.FC = () => {
   const [openingSourceLabel, setOpeningSourceLabel] = useState<string>('Loading opening balance...');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [openingNonce, setOpeningNonce] = useState(0);
-  const syncedBranchLinkSigRef = useRef<string>('');
+  const syncedBranchLinkSigRef = useRef<string | null>(null);
   const [shellConfirm, setShellConfirm] = useState<{
     title: string;
     description: string;
@@ -343,7 +343,7 @@ export const VaultShell: React.FC = () => {
       .filter((b) => b.isExtension && b.parentBranchCode)
       .map((b) => `${b.branchCode}:${b.parentBranchCode}:${b.active !== false}`)
       .join('|');
-    if (!sig || syncedBranchLinkSigRef.current === sig) return;
+    if (syncedBranchLinkSigRef.current === sig) return;
     syncedBranchLinkSigRef.current = sig;
     void syncMissingBranchLinks(branches);
   }, [isAdmin, branchesLoaded, branches]);

@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
+  CheckSquare,
   Code2,
   FileCode2,
   FileSpreadsheet,
@@ -11,7 +12,9 @@ import {
   Filter,
   Printer,
   RefreshCw,
+  RotateCcw,
   Search,
+  Square,
   Table2,
 } from 'lucide-react';
 import {
@@ -20,12 +23,14 @@ import {
   MovementStatus,
   ReportBranchScope,
   ReportExportFormat,
+  ReportExportSectionKey,
+  ReportExportSections,
   ReportPeriodPreset,
   VaultBranch,
   VaultMovementBookType,
   VaultUserProfile,
 } from '../../types/vault';
-import { fetchPeriodReportData } from '../../services/vaultService';
+import { extractReadableFirebaseError, fetchPeriodReportData } from '../../services/vaultService';
 import {
   formatLkr,
   getMovementBookShortLabel,
@@ -33,7 +38,11 @@ import {
   resolveReportDateRange,
   VAULT_BOOKS,
 } from '../../utils/vaultMath';
-import { buildComputedPeriodReport } from '../../utils/reportAnalytics';
+import {
+  buildComputedPeriodReport,
+  DEFAULT_EXPORT_SECTIONS,
+  extractReportFilterOptions,
+} from '../../utils/reportAnalytics';
 import { exportPeriodReport } from '../../utils/reportExport';
 import { showIslandError, showIslandSuccess } from '../../utils/dynamicIslandBus';
 import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
@@ -88,7 +97,7 @@ const EXPORT_BUTTONS: Array<{
   {
     format: 'csv',
     label: 'CSV',
-    sub: 'Ledger Sheet',
+    sub: 'Spreadsheet',
     icon: Table2,
     toneClass: 'bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700',
   },
@@ -115,6 +124,20 @@ const STATUS_STYLE: Record<MovementStatus, string> = {
   REJECTED: 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800',
 };
 
+const EXPORT_SECTION_META: Array<{
+  key: ReportExportSectionKey;
+  label: string;
+}> = [
+  { key: 'summary', label: 'Totals & Summary' },
+  { key: 'lodging', label: 'Cash Lodging (+)' },
+  { key: 'issuing', label: 'Cash Issuing (-)' },
+  { key: 'booksAndCategories', label: '4-Book & Categories' },
+  { key: 'tellersAndBags', label: 'Tellers & Cash Bags' },
+  { key: 'dailyEod', label: 'Daily EOD History' },
+  { key: 'extensions', label: 'Extension Balances' },
+  { key: 'auditLogs', label: 'Audit Trail' },
+];
+
 export const ReportsView: React.FC<ReportsViewProps> = ({
   user,
   branchCode,
@@ -126,7 +149,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const todayAnchor = useMemo(() => selectedDate || getTodayDateStr(), [selectedDate]);
 
   const [preset, setPreset] = useState<ReportPeriodPreset>('LAST_MONTH');
-  const [customFrom, setCustomFrom] = useState<string>(() => resolveReportDateRange('LAST_MONTH', todayAnchor).fromDate);
+  const [customFrom, setCustomFrom] = useState<string>(
+    () => resolveReportDateRange('LAST_MONTH', todayAnchor).fromDate
+  );
   const [customTo, setCustomTo] = useState<string>(() => todayAnchor);
   const [appliedCustomRange, setAppliedCustomRange] = useState<{ from: string; to: string }>({
     from: resolveReportDateRange('LAST_MONTH', todayAnchor).fromDate,
@@ -134,12 +159,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   });
 
   const [scope, setScope] = useState<ReportBranchScope>('CURRENT');
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | MovementDirection>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | MovementStatus>('ALL');
   const [bookFilter, setBookFilter] = useState<VaultMovementBookType>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [tellerFilter, setTellerFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [exportSections, setExportSections] = useState<ReportExportSections>(
+    () => ({ ...DEFAULT_EXPORT_SECTIONS })
+  );
 
-  const [reportSubTab, setReportSubTab] = useState<'overview' | 'ledger' | 'daily' | 'custody'>('overview');
+  const [reportSubTab, setReportSubTab] = useState<
+    'overview' | 'ledger' | 'daily' | 'custody' | 'audit'
+  >('overview');
 
   const [rawData, setRawData] = useState<BranchPeriodReportData>({
     movements: [],
@@ -176,7 +209,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     } else if (scope === 'CONSOLIDATED' && linkedExtCodes.length === 0) {
       setScope('CURRENT');
     }
-  }, [scope, canAccessAllBranches, linkedExtCodes.length]);
+    setBranchFilter('ALL');
+  }, [scope, canAccessAllBranches, linkedExtCodes.length, branchCode]);
 
   const activeRange = useMemo(
     () =>
@@ -215,7 +249,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       });
       setRawData(data);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not fetch period report records.');
+      setErrorMsg(extractReadableFirebaseError(err, 'Could not fetch period report records.', 'Reports Query'));
     } finally {
       setLoading(false);
     }
@@ -233,12 +267,55 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     void loadReportData();
   }, [loadReportData]);
 
+  const filterDropdownOptions = useMemo(() => extractReportFilterOptions(rawData), [rawData]);
+
+  // Keep category / teller / branch filters valid if loaded dataset changes
+  useEffect(() => {
+    if (
+      categoryFilter !== 'ALL' &&
+      !filterDropdownOptions.categories.some((c) => c.toLowerCase() === categoryFilter.toLowerCase())
+    ) {
+      setCategoryFilter('ALL');
+    }
+    if (
+      tellerFilter !== 'ALL' &&
+      !filterDropdownOptions.tellers.some((t) => t.toUpperCase() === tellerFilter.toUpperCase())
+    ) {
+      setTellerFilter('ALL');
+    }
+    if (
+      branchFilter !== 'ALL' &&
+      !filterDropdownOptions.branches.some((b) => b.code === branchFilter)
+    ) {
+      setBranchFilter('ALL');
+    }
+  }, [filterDropdownOptions, categoryFilter, tellerFilter, branchFilter]);
+
   const handleSelectPreset = (nextPreset: ReportPeriodPreset) => {
     setPreset(nextPreset);
+    const resolved = resolveReportDateRange(
+      nextPreset,
+      todayAnchor,
+      appliedCustomRange.from,
+      appliedCustomRange.to
+    );
+    setCustomFrom(resolved.fromDate);
+    setCustomTo(resolved.toDate);
     if (nextPreset === 'CUSTOM') {
-      const resolved = resolveReportDateRange(preset, todayAnchor, appliedCustomRange.from, appliedCustomRange.to);
-      setCustomFrom(resolved.fromDate);
-      setCustomTo(resolved.toDate);
+      setAppliedCustomRange({ from: resolved.fromDate, to: resolved.toDate });
+    }
+  };
+
+  const handleDatePickerChange = (which: 'from' | 'to', value: string) => {
+    const nextFrom = which === 'from' ? value : customFrom;
+    const nextTo = which === 'to' ? value : customTo;
+    setCustomFrom(nextFrom);
+    setCustomTo(nextTo);
+    setPreset('CUSTOM');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextFrom) && /^\d{4}-\d{2}-\d{2}$/.test(nextTo)) {
+      const safeFrom = nextFrom <= nextTo ? nextFrom : nextTo;
+      const safeTo = nextFrom <= nextTo ? nextTo : nextFrom;
+      setAppliedCustomRange({ from: safeFrom, to: safeTo });
     }
   };
 
@@ -250,7 +327,73 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setCustomTo(safeTo);
     setPreset('CUSTOM');
     setAppliedCustomRange({ from: safeFrom, to: safeTo });
+    void loadReportData();
   };
+
+  const hasActiveGranularFilters =
+    branchFilter !== 'ALL' ||
+    directionFilter !== 'ALL' ||
+    statusFilter !== 'ALL' ||
+    bookFilter !== 'ALL' ||
+    categoryFilter !== 'ALL' ||
+    tellerFilter !== 'ALL' ||
+    searchQuery.trim().length > 0;
+
+  const handleResetFilters = () => {
+    setBranchFilter('ALL');
+    setDirectionFilter('ALL');
+    setStatusFilter('ALL');
+    setBookFilter('ALL');
+    setCategoryFilter('ALL');
+    setTellerFilter('ALL');
+    setSearchQuery('');
+  };
+
+  const toggleExportSection = (key: ReportExportSectionKey) => {
+    setExportSections((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  const applyExportPreset = (mode: 'ALL' | 'MOVEMENTS' | 'EOD') => {
+    if (mode === 'ALL') {
+      setExportSections({ ...DEFAULT_EXPORT_SECTIONS });
+    } else if (mode === 'MOVEMENTS') {
+      setExportSections({
+        summary: true,
+        lodging: true,
+        issuing: true,
+        booksAndCategories: false,
+        tellersAndBags: false,
+        dailyEod: false,
+        extensions: false,
+        auditLogs: false,
+      });
+    } else {
+      setExportSections({
+        summary: true,
+        lodging: false,
+        issuing: false,
+        booksAndCategories: true,
+        tellersAndBags: true,
+        dailyEod: true,
+        extensions: true,
+        auditLogs: false,
+      });
+    }
+  };
+
+  const selectedExportCount = useMemo(
+    () => Object.values(exportSections).filter(Boolean).length,
+    [exportSections]
+  );
+
+  const selectedExportLabels = useMemo(
+    () =>
+      EXPORT_SECTION_META.filter((item) => exportSections[item.key]).map((item) => item.label),
+    [exportSections]
+  );
 
   const computedReport = useMemo(
     () =>
@@ -264,11 +407,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         branchCode,
         branchName,
         scopeLabel,
+        branchFilter,
         directionFilter,
         statusFilter,
         bookFilter,
+        categoryFilter,
+        tellerFilter,
         searchQuery,
         preparedBy: `${user.fullName} (${user.employeeId})`,
+        exportSections,
       }),
     [
       rawData,
@@ -278,16 +425,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       branchCode,
       branchName,
       scopeLabel,
+      branchFilter,
       directionFilter,
       statusFilter,
       bookFilter,
+      categoryFilter,
+      tellerFilter,
       searchQuery,
       user.fullName,
       user.employeeId,
+      exportSections,
     ]
   );
 
   const requestExportDownload = (format: ReportExportFormat) => {
+    if (selectedExportCount === 0) {
+      showIslandError('Select at least one section under "What to Export" before downloading.', 'No Sections Selected');
+      return;
+    }
+
     const labelMap: Record<ReportExportFormat, string> = {
       pdf: 'PDF Document (.pdf)',
       xlsx: 'Excel Workbook (.xlsx)',
@@ -299,16 +455,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     setConfirmState({
       title: `Download ${labelMap[format]}`,
-      description: `Generate and download the filtered vault report for ${activeRange.label}?`,
+      description: `Generate and download the filtered vault report with your ${selectedExportCount} selected section(s)?`,
       confirmLabel: `Download .${format.toUpperCase()}`,
       tone: format === 'xlsx' ? 'emerald' : format === 'docx' ? 'indigo' : 'primary',
       details: [
         { label: 'Export Format', value: labelMap[format] },
-        { label: 'Branch Scope', value: scopeLabel },
-        { label: 'Date Range', value: activeRange.isLifetime ? `Lifetime through ${activeRange.toDate}` : `${activeRange.fromDate} to ${activeRange.toDate}` },
+        { label: 'Branch Scope', value: branchFilter === 'ALL' ? scopeLabel : branchFilter },
+        {
+          label: 'Date Range',
+          value: activeRange.isLifetime
+            ? `Lifetime through ${activeRange.toDate}`
+            : `${activeRange.fromDate} to ${activeRange.toDate}`,
+        },
+        { label: 'Included Sections', value: selectedExportLabels.join(', ') },
         { label: 'Matched Transactions', value: String(computedReport.totals.totalTransactions) },
-        { label: 'Total Cash Lodging (+)', value: formatLkr(computedReport.totals.totalLodgedLkr) },
-        { label: 'Total Cash Issuing (-)', value: formatLkr(computedReport.totals.totalIssuedLkr) },
+        { label: 'Cash Lodging (+)', value: `${computedReport.totals.lodgedCount} txns · ${formatLkr(computedReport.totals.totalLodgedLkr)}` },
+        { label: 'Cash Issuing (-)', value: `${computedReport.totals.issuedCount} txns · ${formatLkr(computedReport.totals.totalIssuedLkr)}` },
       ],
       action: async () => {
         setExportingFormat(format);
@@ -327,12 +489,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const requestPrintReport = () => {
     setConfirmState({
-      title: 'Print Period Report',
-      description: 'Open the browser print dialog for this period report view?',
+      title: 'Print Filtered Report',
+      description: 'Open the browser print dialog for this filtered period report?',
       confirmLabel: 'Print Report',
       tone: 'primary',
       details: [
-        { label: 'Branch Scope', value: scopeLabel },
+        { label: 'Branch Scope', value: branchFilter === 'ALL' ? scopeLabel : branchFilter },
         { label: 'Period', value: activeRange.label },
         { label: 'Transactions', value: String(computedReport.totals.totalTransactions) },
       ],
@@ -345,6 +507,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const { totals, eodSummary, cashBagSummary, extensionSummary } = computedReport;
+
+  const sectionCountMap: Record<ReportExportSectionKey, string> = {
+    summary: `${totals.totalTransactions} txns`,
+    lodging: `${totals.lodgedCount} · ${formatLkr(totals.totalLodgedLkr, false)}`,
+    issuing: `${totals.issuedCount} · ${formatLkr(totals.totalIssuedLkr, false)}`,
+    booksAndCategories: `${computedReport.categoryBreakdown.length} cats`,
+    tellersAndBags: `${computedReport.tellerCashBags.length} bags`,
+    dailyEod: `${computedReport.dailyTrend.length} days`,
+    extensions: `${computedReport.extensionBalances.length} subs`,
+    auditLogs: `${computedReport.auditLogCount} events`,
+  };
 
   return (
     <div className="space-y-4">
@@ -359,7 +532,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <span>Period Reports &amp; Multi-Format Exports</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Filter Cash Lodging, Issuing, EOD Registers, Teller Bags, and 4-Book summaries directly from Firestore and export to PDF, Excel, Word, CSV, HTML, or JSON.
+              Select a From–To period, filter database transactions by direction, status, book, category, or teller, choose what to include, and export to PDF, Excel, Word, CSV, HTML, or JSON.
             </p>
           </div>
 
@@ -402,8 +575,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
-        {/* Period Presets */}
-        <div className="space-y-3 pt-1 border-t border-slate-200 dark:border-slate-800">
+        {/* Period Presets + Always-Visible From / To Database Range */}
+        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">
               <Calendar className="w-3.5 h-3.5" />
@@ -428,51 +601,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             })}
           </div>
 
-          {preset === 'CUSTOM' && (
-            <form
-              onSubmit={handleApplyCustomDates}
-              className="flex flex-wrap items-end gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+          <form
+            onSubmit={handleApplyCustomDates}
+            className="flex flex-wrap items-end gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+          >
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                From Date
+              </label>
+              <input
+                type="date"
+                required
+                value={customFrom}
+                onChange={(e) => handleDatePickerChange('from', e.target.value)}
+                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                To Date
+              </label>
+              <input
+                type="date"
+                required
+                value={customTo}
+                onChange={(e) => handleDatePickerChange('to', e.target.value)}
+                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
             >
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  From Date
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={customFrom}
-                  max={todayAnchor}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  To Date
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
-              >
-                <Filter className="w-3.5 h-3.5" />
-                <span>Filter Database Range</span>
-              </button>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono ml-auto">
-                Active Query: {activeRange.fromDate} → {activeRange.toDate}
-              </span>
-            </form>
-          )}
+              <Filter className="w-3.5 h-3.5" />
+              <span>Query Database Range</span>
+            </button>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono ml-auto">
+              {activeRange.isLifetime
+                ? `Lifetime through ${activeRange.toDate}`
+                : `${activeRange.fromDate} → ${activeRange.toDate}`}
+            </div>
+          </form>
 
-          {/* Client-side Granular Filters */}
+          {/* Granular Database & Content Filters */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -480,7 +652,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search Ref, Teller, Category..."
+                placeholder="Search Ref, Teller, Category, Staff..."
                 className="w-full h-9 pl-8 pr-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
@@ -522,6 +694,124 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </option>
               ))}
             </select>
+
+            <select
+              aria-label="Filter by transaction category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+            >
+              <option value="ALL">All Transaction Categories ({filterDropdownOptions.categories.length})</option>
+              {filterDropdownOptions.categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by teller number"
+              value={tellerFilter}
+              onChange={(e) => setTellerFilter(e.target.value)}
+              className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+            >
+              <option value="ALL">All Teller Numbers ({filterDropdownOptions.tellers.length})</option>
+              {filterDropdownOptions.tellers.map((t) => (
+                <option key={t} value={t}>
+                  Teller {t}
+                </option>
+              ))}
+            </select>
+
+            {filterDropdownOptions.branches.length > 1 && (
+              <select
+                aria-label="Filter by specific branch"
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">All Loaded Branches ({filterDropdownOptions.branches.length})</option>
+                {filterDropdownOptions.branches.map((b) => (
+                  <option key={b.code} value={b.code}>
+                    {b.code} — {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {hasActiveGranularFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Filters</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* What to Export Selector */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Select What to Include in Export ({selectedExportCount}/8 Sections)
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => applyExportPreset('ALL')}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Complete Report
+              </button>
+              <button
+                type="button"
+                onClick={() => applyExportPreset('MOVEMENTS')}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Lodging &amp; Issuing Only
+              </button>
+              <button
+                type="button"
+                onClick={() => applyExportPreset('EOD')}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                EOD &amp; Custody Only
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {EXPORT_SECTION_META.map((item) => {
+              const checked = exportSections[item.key];
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => toggleExportSection(item.key)}
+                  aria-pressed={checked}
+                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition cursor-pointer ${
+                    checked
+                      ? 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-300 dark:border-teal-800 text-slate-900 dark:text-white'
+                      : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    {checked ? (
+                      <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span className="text-[11px] font-semibold truncate">{item.label}</span>
+                  </span>
+                  <span className="text-[10px] font-mono opacity-80 shrink-0">
+                    {sectionCountMap[item.key]}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -530,7 +820,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             <strong className="text-slate-700 dark:text-slate-200">Active Period:</strong>{' '}
             <span className="font-mono">{activeRange.label}</span> ·{' '}
-            <strong className="text-slate-700 dark:text-slate-200">Scope:</strong> {scopeLabel}
+            <strong className="text-slate-700 dark:text-slate-200">Scope:</strong>{' '}
+            {branchFilter === 'ALL' ? scopeLabel : branchFilter}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -541,9 +832,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <button
                   key={btn.format}
                   type="button"
-                  disabled={loading || Boolean(exportingFormat)}
+                  disabled={loading || Boolean(exportingFormat) || selectedExportCount === 0}
                   onClick={() => requestExportDownload(btn.format)}
-                  title={`Download report as ${btn.label} (${btn.sub})`}
+                  title={`Download filtered report as ${btn.label} (${btn.sub})`}
                   className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${btn.toneClass}`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -569,20 +860,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="no-print p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>
-            Query limit note: {rawData.truncatedWarnings.join(' · ')}. Narrow the Custom date range for complete records.
+            Query note: {rawData.truncatedWarnings.join(' · ')}. Narrow the Custom date range if needed.
           </span>
         </div>
       )}
 
-      {/* Printable Report Header (Visible on Print) */}
+      {/* Printable Report Header */}
       <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
         <h1 className="text-lg font-extrabold text-slate-950">
           Digital Cash Position — Vault &amp; Cash Movement Period Report
         </h1>
         <div className="text-xs text-slate-700 mt-1">
-          <strong>Scope:</strong> {scopeLabel} · <strong>Period:</strong> {activeRange.label} ·{' '}
-          <strong>Prepared By:</strong> {user.fullName} ({user.employeeId}) ·{' '}
-          <strong>Generated:</strong> {computedReport.meta.generatedAt}
+          <strong>Scope:</strong> {branchFilter === 'ALL' ? scopeLabel : branchFilter} ·{' '}
+          <strong>Period:</strong> {activeRange.label} · <strong>Prepared By:</strong>{' '}
+          {user.fullName} ({user.employeeId}) · <strong>Generated:</strong>{' '}
+          {computedReport.meta.generatedAt}
         </div>
       </div>
 
@@ -669,12 +961,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="flex flex-wrap items-center gap-1">
           {[
             { id: 'overview' as const, label: 'Summary & Breakdowns' },
-            { id: 'ledger' as const, label: `Transactions Ledger (${computedReport.filteredMovements.length})` },
+            { id: 'ledger' as const, label: `Lodging & Issuing Ledger (${computedReport.filteredMovements.length})` },
             { id: 'daily' as const, label: `Daily EOD History (${computedReport.dailyTrend.length})` },
             {
               id: 'custody' as const,
               label: `Cash Bags & Extensions (${computedReport.tellerCashBags.length + computedReport.extensionBalances.length})`,
             },
+            { id: 'audit' as const, label: `Audit Trail (${computedReport.auditLogCount})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -691,16 +984,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ))}
         </div>
         <div className="px-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-          Avg Txn: {formatLkr(totals.avgTransactionLkr)} · Audit Events: {computedReport.auditLogCount}
+          Avg Txn: {formatLkr(totals.avgTransactionLkr)}
         </div>
       </div>
 
       {/* Sub-tab: Summary & Breakdowns */}
       {reportSubTab === 'overview' && (
         <div className="space-y-4">
-          {/* 4-Book & Status Grid */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {/* 4-Book Table */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
@@ -744,7 +1035,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
 
-            {/* Workflow Status Table */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
@@ -795,9 +1085,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
-          {/* Category & Teller Breakdown Grid */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {/* Category Breakdown */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
@@ -837,9 +1125,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               {c.direction}
                             </span>
                           </td>
-                          <td className="py-2 px-2 text-right font-mono tabular-nums">
-                            {c.count}
-                          </td>
+                          <td className="py-2 px-2 text-right font-mono tabular-nums">{c.count}</td>
                           <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
                             {formatLkr(c.totalLkr)}
                           </td>
@@ -854,7 +1140,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               )}
             </div>
 
-            {/* Teller Summary */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
@@ -902,7 +1187,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
-          {/* EOD, Bags, Extensions Snapshot Strip */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div className="space-y-1">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -949,16 +1233,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       )}
 
-      {/* Sub-tab: Itemized Transactions Ledger */}
+      {/* Sub-tab: Itemized Cash Lodging & Cash Issuing Ledger */}
       {reportSubTab === 'ledger' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Filtered Transactions Ledger ({computedReport.filteredMovements.length})
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[11px]">
+              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                Lodging ({totals.lodgedCount}): {formatLkr(totals.totalLodgedLkr)}
+              </span>
+              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                Issuing ({totals.issuedCount}): {formatLkr(totals.totalIssuedLkr)}
+              </span>
+              <span className="text-slate-900 dark:text-white font-bold">
+                Net: {totals.netFlowLkr > 0 ? `+${formatLkr(totals.netFlowLkr)}` : formatLkr(totals.netFlowLkr)}
+              </span>
+            </div>
+          </div>
           {computedReport.filteredMovements.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 No transactions found for the selected period and filters
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Try switching the period preset to Last 03 Months or Lifetime, or clearing the search/status filters.
+                Try switching the period preset to Last 03 Months or Lifetime, or resetting filters.
               </p>
             </div>
           ) : (
@@ -1214,6 +1514,61 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Sub-tab: Audit Trail */}
+      {reportSubTab === 'audit' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+              Filtered Audit Trail Events ({computedReport.filteredAuditLogs.length})
+            </h3>
+          </div>
+          {computedReport.filteredAuditLogs.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              No audit events matched the selected period and filters.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3.5">Date / Br</th>
+                    <th className="py-2.5 px-2.5">Action</th>
+                    <th className="py-2.5 px-2.5">Actor</th>
+                    <th className="py-2.5 px-2.5">Summary</th>
+                    <th className="py-2.5 px-3.5 text-right">Amount (LKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {computedReport.filteredAuditLogs.map((a) => (
+                    <tr key={a.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-2.5 px-3.5 font-mono whitespace-nowrap">
+                        <div className="font-semibold text-slate-900 dark:text-white">{a.date}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">{a.branchCode}</div>
+                      </td>
+                      <td className="py-2.5 px-2.5 font-mono font-semibold text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
+                        {a.action}
+                      </td>
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        <div className="font-medium text-slate-900 dark:text-white">{a.actorName}</div>
+                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          {a.actorEmployeeId} · {a.actedAsRole || a.actorRole}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2.5 text-slate-700 dark:text-slate-300 max-w-md">
+                        {a.summary}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                        {typeof a.amountLkr === 'number' ? formatLkr(a.amountLkr) : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

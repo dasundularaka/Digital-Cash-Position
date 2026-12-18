@@ -294,6 +294,18 @@ export type ReportBranchScope = 'CURRENT' | 'CONSOLIDATED' | 'ALL';
 
 export type ReportExportFormat = 'pdf' | 'xlsx' | 'docx' | 'csv' | 'json' | 'html';
 
+export type ReportExportSectionKey =
+  | 'summary'
+  | 'lodging'
+  | 'issuing'
+  | 'booksAndCategories'
+  | 'tellersAndBags'
+  | 'dailyEod'
+  | 'extensions'
+  | 'auditLogs';
+
+export type ReportExportSections = Record<ReportExportSectionKey, boolean>;
+
 export interface BranchPeriodReportData {
   movements: VaultMovement[];
   dailyBalances: DailyBalanceRecord[];

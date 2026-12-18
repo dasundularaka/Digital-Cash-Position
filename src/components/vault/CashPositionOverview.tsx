@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  FileSpreadsheet,
   Lock,
   Plus,
   Printer,
@@ -43,6 +44,7 @@ import { DenominationMatrixInput } from './DenominationMatrixInput';
 import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 import {
   approveExtensionBranchBalance,
+  extractReadableFirebaseError,
   recommendExtensionBranchBalance,
   rejectExtensionBranchBalance,
   saveBranchOpeningBalance,
@@ -65,7 +67,7 @@ interface CashPositionOverviewProps {
   reconciliations: BookReconciliationSummary[];
   movements: VaultMovement[];
   dailyBalance: DailyBalanceRecord | null;
-  onNavigate: (tab: 'movements' | 'approvals' | 'print') => void;
+  onNavigate: (tab: 'movements' | 'approvals' | 'print' | 'reports') => void;
   onSwitchBranch?: (branchCode: string) => void;
   onOpeningSaved: () => void;
 }
@@ -107,6 +109,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const [savingExtBalance, setSavingExtBalance] = useState(false);
   const [hasInvalidExtValues, setHasInvalidExtValues] = useState(false);
   const [extActionBusyId, setExtActionBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -166,6 +169,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   };
 
   const handleSaveOpening = async () => {
+    setActionError(null);
     setSavingOpening(true);
     try {
       await saveBranchOpeningBalance({
@@ -177,6 +181,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
       });
       setShowOpeningModal(false);
       onOpeningSaved();
+    } catch (err) {
+      setActionError(extractReadableFirebaseError(err, 'Failed to save opening stock.', 'Opening Stock'));
     } finally {
       setSavingOpening(false);
     }
@@ -229,6 +235,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const handleSaveExtBalance = async () => {
     if (!extModalBranch) return;
     const parentCode = extModalBranch.parentBranchCode || (isExtensionView ? activeBranch?.parentBranchCode : branchCode) || '';
+    setActionError(null);
     setSavingExtBalance(true);
     try {
       await submitExtensionBranchBalance({
@@ -240,6 +247,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         remarks: extRemarks,
       });
       setExtModalBranch(null);
+    } catch (err) {
+      setActionError(extractReadableFirebaseError(err, 'Failed to submit extension balance.', 'Extension Balance'));
     } finally {
       setSavingExtBalance(false);
     }
@@ -259,9 +268,12 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         { label: 'Declared Total', value: formatLkr(bal.totalLkr) },
       ],
       action: async () => {
+        setActionError(null);
         setExtActionBusyId(bal.id);
         try {
           await recommendExtensionBranchBalance({ balance: bal, supervisor: user });
+        } catch (err) {
+          setActionError(extractReadableFirebaseError(err, 'Failed to recommend extension balance.', 'Recommend Extension Balance'));
         } finally {
           setExtActionBusyId(null);
         }
@@ -283,9 +295,12 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         { label: 'Authorized Total', value: formatLkr(bal.totalLkr) },
       ],
       action: async () => {
+        setActionError(null);
         setExtActionBusyId(bal.id);
         try {
           await approveExtensionBranchBalance({ balance: bal, checker: user });
+        } catch (err) {
+          setActionError(extractReadableFirebaseError(err, 'Failed to authorize extension balance.', 'Authorize Extension Balance'));
         } finally {
           setExtActionBusyId(null);
         }
@@ -309,6 +324,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
       inputRequired: true,
       inputMinLength: 3,
       action: async (reason) => {
+        setActionError(null);
         setExtActionBusyId(bal.id);
         try {
           await rejectExtensionBranchBalance({
@@ -316,6 +332,8 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
             checker: user,
             rejectionReason: reason,
           });
+        } catch (err) {
+          setActionError(extractReadableFirebaseError(err, 'Failed to reject extension balance.', 'Reject Extension Balance'));
         } finally {
           setExtActionBusyId(null);
         }
@@ -354,6 +372,18 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-[11px] font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Status & Action Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -474,6 +504,15 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print EOD Register</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('reports')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition cursor-pointer whitespace-nowrap min-h-[40px]"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            <span>Reports &amp; Exports</span>
           </button>
         </div>
       </div>

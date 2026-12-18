@@ -36,6 +36,7 @@ import {
 import {
   approveExtensionBranchBalance,
   approveVaultMovement,
+  extractReadableFirebaseError,
   isActorSuperAdmin,
   recommendExtensionBranchBalance,
   recommendVaultMovement,
@@ -166,7 +167,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Recommendation failed.');
+      setActionError(extractReadableFirebaseError(err, 'Recommendation failed.', 'Recommend Movement'));
     } finally {
       setBusyId(null);
     }
@@ -181,7 +182,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Approval failed.');
+      setActionError(extractReadableFirebaseError(err, 'Approval failed.', 'Approve Movement'));
     } finally {
       setBusyId(null);
     }
@@ -202,7 +203,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Rejection failed.');
+      setActionError(extractReadableFirebaseError(err, 'Rejection failed.', 'Reject Movement'));
     } finally {
       setBusyId(null);
     }
@@ -217,7 +218,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Extension recommendation failed.');
+      setActionError(extractReadableFirebaseError(err, 'Extension recommendation failed.', 'Recommend Extension Balance'));
     } finally {
       setBusyId(null);
     }
@@ -232,7 +233,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Extension authorization failed.');
+      setActionError(extractReadableFirebaseError(err, 'Extension authorization failed.', 'Authorize Extension Balance'));
     } finally {
       setBusyId(null);
     }
@@ -253,7 +254,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
         closeReviewModal();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Extension rejection failed.');
+      setActionError(extractReadableFirebaseError(err, 'Extension rejection failed.', 'Reject Extension Balance'));
     } finally {
       setBusyId(null);
     }

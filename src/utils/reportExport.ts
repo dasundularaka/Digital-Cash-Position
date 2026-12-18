@@ -14,7 +14,7 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { ReportExportFormat } from '../types/vault';
+import { ReportExportFormat, VaultMovement } from '../types/vault';
 import { formatLkr, getMovementBookShortLabel } from './vaultMath';
 import { ComputedPeriodReport } from './reportAnalytics';
 
@@ -51,10 +51,6 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-/**
- * Standard PDF fonts (Helvetica, Courier) only support WinAnsi (Latin-1 / 0x20-0xFF).
- * Normalize common punctuation and strip unsupported glyphs so pdf-lib never throws encoding errors.
- */
 function pdfText(input: unknown): string {
   const str = String(input ?? '')
     .replace(/[\u2014\u2013]/g, '-')
@@ -91,13 +87,42 @@ function fmtLkrSigned(val: number): string {
   return val > 0 ? `+${formatLkr(val)}` : formatLkr(val);
 }
 
+function formatFilterSummaryLine(report: ComputedPeriodReport): string {
+  const m = report.meta;
+  const parts = [
+    `Branch=${m.branchFilter === 'ALL' ? m.scopeLabel : m.branchFilter}`,
+    `Dir=${m.directionFilter}`,
+    `Status=${m.statusFilter}`,
+    `Book=${m.bookFilter}`,
+  ];
+  if (m.categoryFilter !== 'ALL') parts.push(`Category=${m.categoryFilter}`);
+  if (m.tellerFilter !== 'ALL') parts.push(`Teller=${m.tellerFilter}`);
+  if (m.searchQuery.trim()) parts.push(`Search="${m.searchQuery.trim()}"`);
+  return parts.join(' | ');
+}
+
+function movementToRow(m: VaultMovement): string[] {
+  return [
+    m.date,
+    m.branchCode,
+    m.referenceNo,
+    m.direction,
+    getMovementBookShortLabel(m),
+    m.category,
+    m.counterparty,
+    m.status,
+    formatLkr(m.totalAmount),
+    m.remarks || '-',
+  ];
+}
+
 export async function generatePeriodReportPdf(report: ComputedPeriodReport): Promise<Blob> {
+  const sec = report.exportSections;
   const pdfDoc = await PDFDocument.create();
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
-  // A4 Landscape (841.89 x 595.28 pt) gives spacious tabular columns for bank ledgers
   const PAGE_W = 841.89;
   const PAGE_H = 595.28;
   const MARGIN = 32;
@@ -110,7 +135,7 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
   const addPageWithHeader = (subtitle: string) => {
     page = pdfDoc.addPage([PAGE_W, PAGE_H]);
     cursorY = PAGE_H - MARGIN;
-    page.drawText(pdfText('DIGITAL CASH POSITION - PERIOD VAULT & CASH MOVEMENT REPORT'), {
+    page.drawText(pdfText('DIGITAL CASH POSITION - FILTERED VAULT & CASH MOVEMENT REPORT'), {
       x: MARGIN,
       y: cursorY - 10,
       size: 9,
@@ -147,9 +172,9 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
   // Page 1 Institutional Header
   page.drawRectangle({
     x: MARGIN,
-    y: cursorY - 58,
+    y: cursorY - 62,
     width: CONTENT_W,
-    height: 58,
+    height: 62,
     color: rgb(0.06, 0.09, 0.16),
   });
   page.drawText(pdfText('DIGITAL CASH POSITION'), {
@@ -174,99 +199,95 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
     color: rgb(0.85, 0.9, 0.96),
   });
   page.drawText(pdfText(`Prepared By: ${report.meta.preparedBy}`), {
-    x: PAGE_W - MARGIN - 240,
-    y: cursorY - 22,
+    x: PAGE_W - MARGIN - 270,
+    y: cursorY - 20,
     size: 7.5,
     font: fontRegular,
     color: rgb(0.88, 0.92, 0.97),
   });
   page.drawText(pdfText(`Generated: ${report.meta.generatedAt}`), {
-    x: PAGE_W - MARGIN - 240,
-    y: cursorY - 35,
+    x: PAGE_W - MARGIN - 270,
+    y: cursorY - 33,
     size: 7.5,
     font: fontMono,
     color: rgb(0.88, 0.92, 0.97),
   });
-  page.drawText(
-    pdfText(
-      `Filters: Dir=${report.meta.directionFilter} | Status=${report.meta.statusFilter} | Book=${report.meta.bookFilter}`
-    ),
-    {
-      x: PAGE_W - MARGIN - 240,
-      y: cursorY - 48,
-      size: 7,
-      font: fontMono,
-      color: rgb(0.75, 0.82, 0.92),
-    }
-  );
-  cursorY -= 72;
-
-  // Executive KPI Summary Row (4 cards)
-  const kpis = [
-    {
-      label: 'TOTAL CASH LODGING (+)',
-      value: formatLkr(report.totals.totalLodgedLkr),
-      sub: `${report.totals.lodgedCount} txn(s) | Approved: ${formatLkr(report.totals.approvedLodgedLkr)}`,
-      accent: rgb(0.05, 0.45, 0.3),
-    },
-    {
-      label: 'TOTAL CASH ISSUING (-)',
-      value: formatLkr(report.totals.totalIssuedLkr),
-      sub: `${report.totals.issuedCount} txn(s) | Approved: ${formatLkr(report.totals.approvedIssuedLkr)}`,
-      accent: rgb(0.72, 0.42, 0.04),
-    },
-    {
-      label: 'NET VAULT CASH FLOW',
-      value: fmtLkrSigned(report.totals.netFlowLkr),
-      sub: `Approved Net: ${fmtLkrSigned(report.totals.approvedNetFlowLkr)}`,
-      accent: rgb(0.12, 0.25, 0.55),
-    },
-    {
-      label: 'TRANSACTIONS & TURNOVER',
-      value: `${report.totals.totalTransactions} Txns`,
-      sub: `Gross: ${formatLkr(report.totals.grossTurnoverLkr)}`,
-      accent: rgb(0.15, 0.18, 0.24),
-    },
-  ];
-
-  const cardGap = 10;
-  const cardW = (CONTENT_W - cardGap * 3) / 4;
-  kpis.forEach((k, i) => {
-    const cx = MARGIN + i * (cardW + cardGap);
-    page.drawRectangle({
-      x: cx,
-      y: cursorY - 52,
-      width: cardW,
-      height: 52,
-      borderColor: rgb(0.82, 0.85, 0.9),
-      borderWidth: 0.75,
-      color: rgb(0.98, 0.99, 1),
-    });
-    page.drawText(pdfText(k.label), {
-      x: cx + 9,
-      y: cursorY - 14,
-      size: 6.5,
-      font: fontBold,
-      color: rgb(0.4, 0.45, 0.52),
-    });
-    page.drawText(fitPdfCellText(k.value, cardW - 18, fontBold, 10.5), {
-      x: cx + 9,
-      y: cursorY - 30,
-      size: 10.5,
-      font: fontBold,
-      color: k.accent,
-    });
-    page.drawText(fitPdfCellText(k.sub, cardW - 18, fontRegular, 6.5), {
-      x: cx + 9,
-      y: cursorY - 44,
-      size: 6.5,
-      font: fontRegular,
-      color: rgb(0.38, 0.42, 0.5),
-    });
+  page.drawText(fitPdfCellText(formatFilterSummaryLine(report), 262, fontMono, 6.8), {
+    x: PAGE_W - MARGIN - 270,
+    y: cursorY - 47,
+    size: 6.8,
+    font: fontMono,
+    color: rgb(0.75, 0.82, 0.92),
   });
-  cursorY -= 66;
+  cursorY -= 76;
 
-  // Helper to draw clean PDF tables with automatic page breaks
+  // Executive KPI Cards (included when Summary or Lodging/Issuing is selected)
+  if (sec.summary || sec.lodging || sec.issuing) {
+    const kpis = [
+      {
+        label: 'TOTAL CASH LODGING (+)',
+        value: formatLkr(report.totals.totalLodgedLkr),
+        sub: `${report.totals.lodgedCount} txn(s) | Approved: ${formatLkr(report.totals.approvedLodgedLkr)}`,
+        accent: rgb(0.05, 0.45, 0.3),
+      },
+      {
+        label: 'TOTAL CASH ISSUING (-)',
+        value: formatLkr(report.totals.totalIssuedLkr),
+        sub: `${report.totals.issuedCount} txn(s) | Approved: ${formatLkr(report.totals.approvedIssuedLkr)}`,
+        accent: rgb(0.72, 0.42, 0.04),
+      },
+      {
+        label: 'NET VAULT CASH FLOW',
+        value: fmtLkrSigned(report.totals.netFlowLkr),
+        sub: `Approved Net: ${fmtLkrSigned(report.totals.approvedNetFlowLkr)}`,
+        accent: rgb(0.12, 0.25, 0.55),
+      },
+      {
+        label: 'TRANSACTIONS & TURNOVER',
+        value: `${report.totals.totalTransactions} Txns`,
+        sub: `Gross: ${formatLkr(report.totals.grossTurnoverLkr)}`,
+        accent: rgb(0.15, 0.18, 0.24),
+      },
+    ];
+
+    const cardGap = 10;
+    const cardW = (CONTENT_W - cardGap * 3) / 4;
+    kpis.forEach((k, i) => {
+      const cx = MARGIN + i * (cardW + cardGap);
+      page.drawRectangle({
+        x: cx,
+        y: cursorY - 52,
+        width: cardW,
+        height: 52,
+        borderColor: rgb(0.82, 0.85, 0.9),
+        borderWidth: 0.75,
+        color: rgb(0.98, 0.99, 1),
+      });
+      page.drawText(pdfText(k.label), {
+        x: cx + 9,
+        y: cursorY - 14,
+        size: 6.5,
+        font: fontBold,
+        color: rgb(0.4, 0.45, 0.52),
+      });
+      page.drawText(fitPdfCellText(k.value, cardW - 18, fontBold, 10.5), {
+        x: cx + 9,
+        y: cursorY - 30,
+        size: 10.5,
+        font: fontBold,
+        color: k.accent,
+      });
+      page.drawText(fitPdfCellText(k.sub, cardW - 18, fontRegular, 6.5), {
+        x: cx + 9,
+        y: cursorY - 44,
+        size: 6.5,
+        font: fontRegular,
+        color: rgb(0.38, 0.42, 0.5),
+      });
+    });
+    cursorY -= 66;
+  }
+
   type PdfCol = { header: string; width: number; align?: 'left' | 'right'; mono?: boolean };
   const drawPdfTable = (
     title: string,
@@ -369,120 +390,144 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
     cursorY -= 12;
   };
 
-  // Section 1: 4-Book Breakdown
-  drawPdfTable(
-    '1. Four-Book Vault Breakdown',
-    [
-      { header: 'Vault Book', width: 227.89 },
-      { header: 'Txns', width: 70, align: 'right', mono: true },
-      { header: 'Cash Lodged (+)', width: 160, align: 'right', mono: true },
-      { header: 'Cash Issued (-)', width: 160, align: 'right', mono: true },
-      { header: 'Net Flow', width: 160, align: 'right', mono: true },
-    ],
-    report.bookBreakdown.map((b) => [
-      b.label,
-      String(b.movementCount),
-      formatLkr(b.lodgedLkr),
-      formatLkr(b.issuedLkr),
-      fmtLkrSigned(b.netLkr),
-    ]),
-    'No 4-book movements in selected period.'
-  );
-
-  // Section 2: Approval Status Breakdown & Secondary Highlights
-  drawPdfTable(
-    '2. Workflow Status Breakdown',
-    [
-      { header: 'Approval Status', width: 197.89 },
-      { header: 'Transactions', width: 100, align: 'right', mono: true },
-      { header: 'Cash Lodged (+)', width: 160, align: 'right', mono: true },
-      { header: 'Cash Issued (-)', width: 160, align: 'right', mono: true },
-      { header: 'Gross Volume', width: 160, align: 'right', mono: true },
-    ],
-    report.statusBreakdown.map((s) => [
-      s.label,
-      String(s.count),
-      formatLkr(s.lodgedLkr),
-      formatLkr(s.issuedLkr),
-      formatLkr(s.grossLkr),
-    ]),
-    'No workflow statuses recorded.'
-  );
-
-  // Section 3: Category Summary
-  drawPdfTable(
-    `3. Transaction Category Summary (${report.categoryBreakdown.length})`,
-    [
-      { header: 'Category', width: 277.89 },
-      { header: 'Direction', width: 90 },
-      { header: 'Count', width: 70, align: 'right', mono: true },
-      { header: 'Total Amount', width: 150, align: 'right', mono: true },
-      { header: 'Average Txn', width: 120, align: 'right', mono: true },
-      { header: 'Share', width: 70, align: 'right', mono: true },
-    ],
-    report.categoryBreakdown.slice(0, 60).map((c) => [
-      c.category,
-      c.direction,
-      String(c.count),
-      formatLkr(c.totalLkr),
-      formatLkr(c.avgLkr),
-      `${c.sharePct.toFixed(1)}%`,
-    ]),
-    'No category activity found.'
-  );
-
-  // Section 4: Teller Summary
-  drawPdfTable(
-    `4. Teller Activity & Cash Bags Summary (${report.tellerBreakdown.length})`,
-    [
-      { header: 'Teller Number', width: 127.89, mono: true },
-      { header: 'Txns', width: 55, align: 'right', mono: true },
-      { header: 'Lodged (+)', width: 125, align: 'right', mono: true },
-      { header: 'Issued (-)', width: 125, align: 'right', mono: true },
-      { header: 'Net Flow', width: 125, align: 'right', mono: true },
-      { header: 'Bags Held', width: 110, align: 'right', mono: true },
-      { header: 'Bags Issued', width: 110, align: 'right', mono: true },
-    ],
-    report.tellerBreakdown.slice(0, 80).map((t) => [
-      t.tellerNumber,
-      String(t.movementCount),
-      formatLkr(t.lodgedLkr),
-      formatLkr(t.issuedLkr),
-      fmtLkrSigned(t.netLkr),
-      formatLkr(t.bagsHeldLkr),
-      formatLkr(t.bagsIssuedLkr),
-    ]),
-    'No teller movements or cash bags recorded.'
-  );
-
-  // Section 5: Daily EOD Trend
-  drawPdfTable(
-    `5. Daily Cash Flow & EOD Register History (${report.dailyTrend.length} Days)`,
-    [
-      { header: 'Date', width: 80, mono: true },
-      { header: 'Txns', width: 45, align: 'right', mono: true },
-      { header: 'Approved Lodged (+)', width: 125, align: 'right', mono: true },
-      { header: 'Approved Issued (-)', width: 125, align: 'right', mono: true },
-      { header: 'Net Flow', width: 115, align: 'right', mono: true },
-      { header: 'EOD Closing', width: 125, align: 'right', mono: true },
-      { header: 'EOD Status / Seal', width: 162.89 },
-    ],
-    report.dailyTrend.slice(0, 120).map((d) => [
-      d.date,
-      String(d.movementCount),
-      formatLkr(d.approvedLodgedLkr),
-      formatLkr(d.approvedIssuedLkr),
-      fmtLkrSigned(d.netFlowLkr),
-      d.closingTotalLkr !== null ? formatLkr(d.closingTotalLkr) : '-',
-      d.verificationHash !== '—' ? `${d.eodStatus} (${d.verificationHash})` : d.eodStatus,
-    ]),
-    'No daily EOD records in range.'
-  );
-
-  // Section 6: Teller Cash Bags Schedule
-  if (report.tellerCashBags.length > 0) {
+  if (sec.summary) {
     drawPdfTable(
-      `6. Teller Cash Bags Schedule (${report.tellerCashBags.length})`,
+      'Workflow Status & Overall Transaction Totals',
+      [
+        { header: 'Approval Status', width: 197.89 },
+        { header: 'Transactions', width: 100, align: 'right', mono: true },
+        { header: 'Cash Lodged (+)', width: 160, align: 'right', mono: true },
+        { header: 'Cash Issued (-)', width: 160, align: 'right', mono: true },
+        { header: 'Gross Volume', width: 160, align: 'right', mono: true },
+      ],
+      [
+        ...report.statusBreakdown.map((s) => [
+          s.label,
+          String(s.count),
+          formatLkr(s.lodgedLkr),
+          formatLkr(s.issuedLkr),
+          formatLkr(s.grossLkr),
+        ]),
+        [
+          'TOTAL (ALL MATCHED)',
+          String(report.totals.totalTransactions),
+          formatLkr(report.totals.totalLodgedLkr),
+          formatLkr(report.totals.totalIssuedLkr),
+          formatLkr(report.totals.grossTurnoverLkr),
+        ],
+      ],
+      'No workflow statuses recorded.'
+    );
+  }
+
+  if (sec.booksAndCategories) {
+    drawPdfTable(
+      'Four-Book Vault Breakdown',
+      [
+        { header: 'Vault Book', width: 227.89 },
+        { header: 'Txns', width: 70, align: 'right', mono: true },
+        { header: 'Cash Lodged (+)', width: 160, align: 'right', mono: true },
+        { header: 'Cash Issued (-)', width: 160, align: 'right', mono: true },
+        { header: 'Net Flow', width: 160, align: 'right', mono: true },
+      ],
+      report.bookBreakdown.map((b) => [
+        b.label,
+        String(b.movementCount),
+        formatLkr(b.lodgedLkr),
+        formatLkr(b.issuedLkr),
+        fmtLkrSigned(b.netLkr),
+      ]),
+      'No 4-book movements in selected period.'
+    );
+
+    drawPdfTable(
+      `Transaction Category Summary (${report.categoryBreakdown.length})`,
+      [
+        { header: 'Category', width: 277.89 },
+        { header: 'Direction', width: 90 },
+        { header: 'Count', width: 70, align: 'right', mono: true },
+        { header: 'Total Amount', width: 150, align: 'right', mono: true },
+        { header: 'Average Txn', width: 120, align: 'right', mono: true },
+        { header: 'Share', width: 70, align: 'right', mono: true },
+      ],
+      report.categoryBreakdown.slice(0, 80).map((c) => [
+        c.category,
+        c.direction,
+        String(c.count),
+        formatLkr(c.totalLkr),
+        formatLkr(c.avgLkr),
+        `${c.sharePct.toFixed(1)}%`,
+      ]),
+      'No category activity found.'
+    );
+  }
+
+  if (sec.lodging) {
+    drawPdfTable(
+      `Cash Lodging (+) Schedule (${report.lodgingMovements.length} Txns | Total: ${formatLkr(report.totals.totalLodgedLkr)})`,
+      [
+        { header: 'Date', width: 68, mono: true },
+        { header: 'Br', width: 42, mono: true },
+        { header: 'Ref No', width: 95, mono: true },
+        { header: 'Dir', width: 48 },
+        { header: 'Books', width: 90 },
+        { header: 'Category', width: 130 },
+        { header: 'Teller', width: 65, mono: true },
+        { header: 'Status', width: 65 },
+        { header: 'Amount (LKR)', width: 95, align: 'right', mono: true },
+        { header: 'Remarks', width: 79.89 },
+      ],
+      report.lodgingMovements.map(movementToRow),
+      'No Cash Lodging (+) transactions matched the selected filters.'
+    );
+  }
+
+  if (sec.issuing) {
+    drawPdfTable(
+      `Cash Issuing (-) Schedule (${report.issuingMovements.length} Txns | Total: ${formatLkr(report.totals.totalIssuedLkr)})`,
+      [
+        { header: 'Date', width: 68, mono: true },
+        { header: 'Br', width: 42, mono: true },
+        { header: 'Ref No', width: 95, mono: true },
+        { header: 'Dir', width: 48 },
+        { header: 'Books', width: 90 },
+        { header: 'Category', width: 130 },
+        { header: 'Teller', width: 65, mono: true },
+        { header: 'Status', width: 65 },
+        { header: 'Amount (LKR)', width: 95, align: 'right', mono: true },
+        { header: 'Remarks', width: 79.89 },
+      ],
+      report.issuingMovements.map(movementToRow),
+      'No Cash Issuing (-) transactions matched the selected filters.'
+    );
+  }
+
+  if (sec.tellersAndBags) {
+    drawPdfTable(
+      `Teller Activity & Cash Bags Summary (${report.tellerBreakdown.length})`,
+      [
+        { header: 'Teller Number', width: 127.89, mono: true },
+        { header: 'Txns', width: 55, align: 'right', mono: true },
+        { header: 'Lodged (+)', width: 125, align: 'right', mono: true },
+        { header: 'Issued (-)', width: 125, align: 'right', mono: true },
+        { header: 'Net Flow', width: 125, align: 'right', mono: true },
+        { header: 'Bags Held', width: 110, align: 'right', mono: true },
+        { header: 'Bags Issued', width: 110, align: 'right', mono: true },
+      ],
+      report.tellerBreakdown.slice(0, 100).map((t) => [
+        t.tellerNumber,
+        String(t.movementCount),
+        formatLkr(t.lodgedLkr),
+        formatLkr(t.issuedLkr),
+        fmtLkrSigned(t.netLkr),
+        formatLkr(t.bagsHeldLkr),
+        formatLkr(t.bagsIssuedLkr),
+      ]),
+      'No teller movements or cash bags recorded.'
+    );
+
+    drawPdfTable(
+      `Teller Cash Bags Schedule (${report.tellerCashBags.length})`,
       [
         { header: 'Teller No', width: 95, mono: true },
         { header: 'Branch', width: 65, mono: true },
@@ -492,7 +537,7 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
         { header: 'Amount (LKR)', width: 130, align: 'right', mono: true },
         { header: 'Custody & Remarks', width: 247.89 },
       ],
-      report.tellerCashBags.slice(0, 150).map((b) => [
+      report.tellerCashBags.slice(0, 180).map((b) => [
         b.tellerNumber,
         b.branchCode,
         b.lodgeDate,
@@ -505,37 +550,79 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
     );
   }
 
-  // Section 7: Full Itemized Transactions Ledger
-  drawPdfTable(
-    `7. Itemized Cash Movements Ledger (${report.filteredMovements.length} Transactions)`,
-    [
-      { header: 'Date', width: 68, mono: true },
-      { header: 'Br', width: 42, mono: true },
-      { header: 'Ref No', width: 95, mono: true },
-      { header: 'Dir', width: 48 },
-      { header: 'Books', width: 90 },
-      { header: 'Category', width: 130 },
-      { header: 'Teller', width: 65, mono: true },
-      { header: 'Status', width: 65 },
-      { header: 'Amount (LKR)', width: 95, align: 'right', mono: true },
-      { header: 'Remarks', width: 79.89 },
-    ],
-    report.filteredMovements.map((m) => [
-      m.date,
-      m.branchCode,
-      m.referenceNo,
-      m.direction,
-      getMovementBookShortLabel(m),
-      m.category,
-      m.counterparty,
-      m.status,
-      formatLkr(m.totalAmount),
-      m.remarks || '-',
-    ]),
-    'No cash movements matched the selected filters.'
-  );
+  if (sec.dailyEod) {
+    drawPdfTable(
+      `Daily Cash Flow & EOD Register History (${report.dailyTrend.length} Days)`,
+      [
+        { header: 'Date', width: 80, mono: true },
+        { header: 'Txns', width: 45, align: 'right', mono: true },
+        { header: 'Approved Lodged (+)', width: 125, align: 'right', mono: true },
+        { header: 'Approved Issued (-)', width: 125, align: 'right', mono: true },
+        { header: 'Net Flow', width: 115, align: 'right', mono: true },
+        { header: 'EOD Closing', width: 125, align: 'right', mono: true },
+        { header: 'EOD Status / Seal', width: 162.89 },
+      ],
+      report.dailyTrend.slice(0, 150).map((d) => [
+        d.date,
+        String(d.movementCount),
+        formatLkr(d.approvedLodgedLkr),
+        formatLkr(d.approvedIssuedLkr),
+        fmtLkrSigned(d.netFlowLkr),
+        d.closingTotalLkr !== null ? formatLkr(d.closingTotalLkr) : '-',
+        d.verificationHash !== '—' ? `${d.eodStatus} (${d.verificationHash})` : d.eodStatus,
+      ]),
+      'No daily EOD records in range.'
+    );
+  }
 
-  // Stamp Page X of Y footer on all pages
+  if (sec.extensions) {
+    drawPdfTable(
+      `Extension Branch Balances (${report.extensionBalances.length})`,
+      [
+        { header: 'Date', width: 75, mono: true },
+        { header: 'Ext Code', width: 70, mono: true },
+        { header: 'Extension Name', width: 165 },
+        { header: 'Parent', width: 65, mono: true },
+        { header: 'Status', width: 75 },
+        { header: 'Submitted / Approved By', width: 197.89 },
+        { header: 'Total Balance (LKR)', width: 130, align: 'right', mono: true },
+      ],
+      report.extensionBalances.slice(0, 150).map((e) => [
+        e.date,
+        e.branchCode,
+        e.branchName,
+        e.parentBranchCode,
+        e.status,
+        `${e.submittedByName}${e.checkerName ? ` -> ${e.checkerName}` : ''}`,
+        formatLkr(e.totalLkr),
+      ]),
+      'No extension branch balance submissions found.'
+    );
+  }
+
+  if (sec.auditLogs) {
+    drawPdfTable(
+      `Audit Trail Events (${report.filteredAuditLogs.length})`,
+      [
+        { header: 'Date', width: 72, mono: true },
+        { header: 'Branch', width: 58, mono: true },
+        { header: 'Action', width: 135, mono: true },
+        { header: 'Actor & Role', width: 155 },
+        { header: 'Summary', width: 257.89 },
+        { header: 'Amount (LKR)', width: 100, align: 'right', mono: true },
+      ],
+      report.filteredAuditLogs.slice(0, 200).map((a) => [
+        a.date,
+        a.branchCode,
+        a.action,
+        `${a.actorName} (${a.actedAsRole || a.actorRole})`,
+        a.summary,
+        typeof a.amountLkr === 'number' ? formatLkr(a.amountLkr) : '-',
+      ]),
+      'No audit events matched the selected period/filters.'
+    );
+  }
+
   const pages = pdfDoc.getPages();
   const totalPages = pages.length;
   pages.forEach((p, idx) => {
@@ -571,196 +658,236 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
 }
 
 export function generatePeriodReportExcel(report: ComputedPeriodReport): Blob {
+  const sec = report.exportSections;
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: Executive Summary
-  const summaryRows: Array<Array<string | number>> = [
-    ['Digital Cash Position - Vault Period Report'],
-    ['Generated At', report.meta.generatedAt],
-    ['Prepared By', report.meta.preparedBy],
-    ['Branch Scope', report.meta.scopeLabel],
-    ['Period Preset', report.meta.preset],
-    ['Period Range', report.meta.periodLabel],
-    ['From Date', report.meta.fromDate],
-    ['To Date', report.meta.toDate],
-    ['Direction Filter', report.meta.directionFilter],
-    ['Status Filter', report.meta.statusFilter],
-    ['Book Filter', report.meta.bookFilter],
-    [],
-    ['Key Cash Flow Metric', 'Count / Ref', 'Amount (LKR)'],
-    ['Total Cash Lodging (+)', report.totals.lodgedCount, report.totals.totalLodgedLkr],
-    ['Total Cash Issuing (-)', report.totals.issuedCount, report.totals.totalIssuedLkr],
-    ['Net Vault Cash Flow (Lodged - Issued)', report.totals.totalTransactions, report.totals.netFlowLkr],
-    ['Gross Transaction Turnover (Lodged + Issued)', report.totals.totalTransactions, report.totals.grossTurnoverLkr],
-    ['Average Transaction Size', report.totals.totalTransactions, Math.round(report.totals.avgTransactionLkr * 100) / 100],
-    ['Approved Cash Lodging (+)', report.totals.approvedLodgedCount, report.totals.approvedLodgedLkr],
-    ['Approved Cash Issuing (-)', report.totals.approvedIssuedCount, report.totals.approvedIssuedLkr],
-    ['Approved Net Vault Flow', report.totals.approvedTransactions, report.totals.approvedNetFlowLkr],
-    ['Pending Movements', report.totals.pendingTransactions, 0],
-    ['Recommended Movements', report.totals.recommendedTransactions, 0],
-    ['Rejected Movements', report.totals.rejectedTransactions, 0],
-    [],
-    ['EOD & Custody Summary', 'Count / Date', 'Amount (LKR)'],
-    ['Closed EOD Registers in Period', report.eodSummary.closedCount, report.eodSummary.latestClosingTotalLkr ?? 0],
-    ['Latest EOD Closing Date & Balance', report.eodSummary.latestDate || 'N/A', report.eodSummary.latestClosingTotalLkr ?? 0],
-    ['Earliest EOD Opening Date & Balance', report.eodSummary.earliestDate || 'N/A', report.eodSummary.earliestOpeningTotalLkr ?? 0],
-    ['Teller Cash Bags Currently Held', report.cashBagSummary.heldCount, report.cashBagSummary.heldTotalLkr],
-    ['Teller Cash Bags Lodged in Period', report.cashBagSummary.lodgedInPeriodCount, report.cashBagSummary.lodgedInPeriodLkr],
-    ['Teller Cash Bags Issued in Period', report.cashBagSummary.issuedInPeriodCount, report.cashBagSummary.issuedInPeriodLkr],
-    ['Authorized Extension Balances', report.extensionSummary.approvedCount, report.extensionSummary.approvedTotalLkr],
-    ['Audit Trail Events in Period', report.auditLogCount, 0],
-  ];
-  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  wsSummary['!cols'] = [{ wch: 42 }, { wch: 24 }, { wch: 22 }];
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Executive Summary');
+  if (sec.summary || (!sec.lodging && !sec.issuing && !sec.booksAndCategories && !sec.tellersAndBags && !sec.dailyEod && !sec.extensions && !sec.auditLogs)) {
+    const summaryRows: Array<Array<string | number>> = [
+      ['Digital Cash Position - Vault Period Report'],
+      ['Generated At', report.meta.generatedAt],
+      ['Prepared By', report.meta.preparedBy],
+      ['Branch Scope', report.meta.scopeLabel],
+      ['Branch Filter', report.meta.branchFilter],
+      ['Period Preset', report.meta.preset],
+      ['Period Range', report.meta.periodLabel],
+      ['From Date', report.meta.fromDate],
+      ['To Date', report.meta.toDate],
+      ['Direction Filter', report.meta.directionFilter],
+      ['Status Filter', report.meta.statusFilter],
+      ['Book Filter', report.meta.bookFilter],
+      ['Category Filter', report.meta.categoryFilter],
+      ['Teller Filter', report.meta.tellerFilter],
+      ['Search Filter', report.meta.searchQuery || 'None'],
+      [],
+      ['Key Cash Flow Metric', 'Count / Ref', 'Amount (LKR)'],
+      ['Total Cash Lodging (+)', report.totals.lodgedCount, report.totals.totalLodgedLkr],
+      ['Total Cash Issuing (-)', report.totals.issuedCount, report.totals.totalIssuedLkr],
+      ['Net Vault Cash Flow (Lodged - Issued)', report.totals.totalTransactions, report.totals.netFlowLkr],
+      ['Gross Transaction Turnover (Lodged + Issued)', report.totals.totalTransactions, report.totals.grossTurnoverLkr],
+      ['Average Transaction Size', report.totals.totalTransactions, Math.round(report.totals.avgTransactionLkr * 100) / 100],
+      ['Approved Cash Lodging (+)', report.totals.approvedLodgedCount, report.totals.approvedLodgedLkr],
+      ['Approved Cash Issuing (-)', report.totals.approvedIssuedCount, report.totals.approvedIssuedLkr],
+      ['Approved Net Vault Flow', report.totals.approvedTransactions, report.totals.approvedNetFlowLkr],
+      ['Pending Movements', report.totals.pendingTransactions, 0],
+      ['Recommended Movements', report.totals.recommendedTransactions, 0],
+      ['Rejected Movements', report.totals.rejectedTransactions, 0],
+      [],
+      ['EOD & Custody Summary', 'Count / Date', 'Amount (LKR)'],
+      ['Closed EOD Registers in Period', report.eodSummary.closedCount, report.eodSummary.latestClosingTotalLkr ?? 0],
+      ['Latest EOD Closing Date & Balance', report.eodSummary.latestDate || 'N/A', report.eodSummary.latestClosingTotalLkr ?? 0],
+      ['Earliest EOD Opening Date & Balance', report.eodSummary.earliestDate || 'N/A', report.eodSummary.earliestOpeningTotalLkr ?? 0],
+      ['Teller Cash Bags Currently Held', report.cashBagSummary.heldCount, report.cashBagSummary.heldTotalLkr],
+      ['Teller Cash Bags Lodged in Period', report.cashBagSummary.lodgedInPeriodCount, report.cashBagSummary.lodgedInPeriodLkr],
+      ['Teller Cash Bags Issued in Period', report.cashBagSummary.issuedInPeriodCount, report.cashBagSummary.issuedInPeriodLkr],
+      ['Authorized Extension Balances', report.extensionSummary.approvedCount, report.extensionSummary.approvedTotalLkr],
+      ['Audit Trail Events in Period', report.auditLogCount, 0],
+    ];
+    const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+    wsSummary['!cols'] = [{ wch: 42 }, { wch: 24 }, { wch: 22 }];
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Executive Summary');
+  }
 
-  // Sheet 2: 4-Book & Status
-  const bookStatusRows: Array<Array<string | number>> = [
-    ['Four-Book Vault Breakdown'],
-    ['Book', 'Movements', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)', 'Latest Closing (LKR)'],
-    ...report.bookBreakdown.map((b) => [
-      b.label,
-      b.movementCount,
-      b.lodgedLkr,
-      b.issuedLkr,
-      b.netLkr,
-      b.latestClosingLkr,
-    ]),
-    [],
-    ['Workflow Status Breakdown'],
-    ['Status', 'Transactions', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)', 'Gross Volume (LKR)'],
-    ...report.statusBreakdown.map((s) => [
-      s.label,
-      s.count,
-      s.lodgedLkr,
-      s.issuedLkr,
-      s.netLkr,
-      s.grossLkr,
-    ]),
-  ];
-  const wsBooks = XLSX.utils.aoa_to_sheet(bookStatusRows);
-  wsBooks['!cols'] = [{ wch: 28 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }];
-  XLSX.utils.book_append_sheet(wb, wsBooks, '4-Book & Status');
+  const buildMovementSheet = (list: VaultMovement[], title: string, totalLkr: number) => {
+    const rows: Array<Array<string | number>> = [
+      [title, 'Count', list.length, 'Total Amount (LKR)', totalLkr],
+      [],
+      ['Date', 'Branch Code', 'Branch Name', 'Reference No', 'Direction', 'Books', 'Category', 'Teller Number', 'Status', 'Amount (LKR)', 'Submitted By', 'Supervisor', 'Manager / Checker', 'Remarks', 'Rejection Reason'],
+      ...list.map((m) => [
+        m.date,
+        m.branchCode,
+        m.branchName,
+        m.referenceNo,
+        m.direction,
+        getMovementBookShortLabel(m),
+        m.category,
+        m.counterparty,
+        m.status,
+        m.totalAmount,
+        `${m.makerName} (${m.makerEmployeeId})`,
+        m.supervisorName ? `${m.supervisorName} (${m.supervisorEmployeeId || ''})` : '',
+        m.checkerName ? `${m.checkerName} (${m.checkerEmployeeId || ''})` : '',
+        m.remarks || '',
+        m.rejectionReason || '',
+      ]),
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 12 }, { wch: 12 }, { wch: 22 }, { wch: 20 }, { wch: 10 }, { wch: 22 },
+      { wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 24 }, { wch: 22 },
+      { wch: 22 }, { wch: 32 }, { wch: 24 },
+    ];
+    return ws;
+  };
 
-  // Sheet 3: Category & Teller
-  const catTellerRows: Array<Array<string | number>> = [
-    ['Transaction Category Summary'],
-    ['Category', 'Direction', 'Count', 'Total Amount (LKR)', 'Average (LKR)', 'Direction Share %'],
-    ...report.categoryBreakdown.map((c) => [
-      c.category,
-      c.direction,
-      c.count,
-      c.totalLkr,
-      Math.round(c.avgLkr * 100) / 100,
-      c.sharePct,
-    ]),
-    [],
-    ['Teller Activity Summary (A-Z)'],
-    ['Teller Number', 'Txns', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)', 'Cash Bags Held (LKR)', 'Cash Bags Issued (LKR)'],
-    ...report.tellerBreakdown.map((t) => [
-      t.tellerNumber,
-      t.movementCount,
-      t.lodgedLkr,
-      t.issuedLkr,
-      t.netLkr,
-      t.bagsHeldLkr,
-      t.bagsIssuedLkr,
-    ]),
-  ];
-  const wsCat = XLSX.utils.aoa_to_sheet(catTellerRows);
-  wsCat['!cols'] = [{ wch: 32 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 20 }];
-  XLSX.utils.book_append_sheet(wb, wsCat, 'Category & Teller');
+  if (sec.lodging) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      buildMovementSheet(report.lodgingMovements, 'Cash Lodging (+) Transactions', report.totals.totalLodgedLkr),
+      'Cash Lodging (+)'
+    );
+  }
+  if (sec.issuing) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      buildMovementSheet(report.issuingMovements, 'Cash Issuing (-) Transactions', report.totals.totalIssuedLkr),
+      'Cash Issuing (-)'
+    );
+  }
 
-  // Sheet 4: Daily EOD History
-  const dailyRows: Array<Array<string | number>> = [
-    ['Date', 'Branches', 'Txns', 'Approved Lodged (LKR)', 'Approved Issued (LKR)', 'Approved Net (LKR)', 'All-Status Lodged (LKR)', 'All-Status Issued (LKR)', 'Opening Balance (LKR)', 'Closing Balance (LKR)', 'EOD Status', 'Verification Hash'],
-    ...report.dailyTrend.map((d) => [
-      d.date,
-      d.branchesCount,
-      d.movementCount,
-      d.approvedLodgedLkr,
-      d.approvedIssuedLkr,
-      d.netFlowLkr,
-      d.totalLodgedAllStatusesLkr,
-      d.totalIssuedAllStatusesLkr,
-      d.openingTotalLkr ?? '',
-      d.closingTotalLkr ?? '',
-      d.eodStatus,
-      d.verificationHash,
-    ]),
-  ];
-  const wsDaily = XLSX.utils.aoa_to_sheet(dailyRows);
-  wsDaily['!cols'] = [
-    { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 20 }, { wch: 20 }, { wch: 18 },
-    { wch: 20 }, { wch: 20 }, { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 28 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsDaily, 'Daily EOD History');
+  if (sec.booksAndCategories) {
+    const bookCatRows: Array<Array<string | number>> = [
+      ['Four-Book Vault Breakdown'],
+      ['Book', 'Movements', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)', 'Latest Closing (LKR)'],
+      ...report.bookBreakdown.map((b) => [
+        b.label,
+        b.movementCount,
+        b.lodgedLkr,
+        b.issuedLkr,
+        b.netLkr,
+        b.latestClosingLkr,
+      ]),
+      [],
+      ['Transaction Category Summary'],
+      ['Category', 'Direction', 'Count', 'Total Amount (LKR)', 'Average (LKR)', 'Direction Share %'],
+      ...report.categoryBreakdown.map((c) => [
+        c.category,
+        c.direction,
+        c.count,
+        c.totalLkr,
+        Math.round(c.avgLkr * 100) / 100,
+        c.sharePct,
+      ]),
+    ];
+    const wsBooks = XLSX.utils.aoa_to_sheet(bookCatRows);
+    wsBooks['!cols'] = [{ wch: 30 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }];
+    XLSX.utils.book_append_sheet(wb, wsBooks, '4-Book & Categories');
+  }
 
-  // Sheet 5: Transactions Ledger
-  const txnRows: Array<Array<string | number>> = [
-    ['Date', 'Branch Code', 'Branch Name', 'Reference No', 'Direction', 'Books', 'Category', 'Teller Number', 'Status', 'Amount (LKR)', 'Submitted By', 'Supervisor', 'Manager / Checker', 'Remarks', 'Rejection Reason'],
-    ...report.filteredMovements.map((m) => [
-      m.date,
-      m.branchCode,
-      m.branchName,
-      m.referenceNo,
-      m.direction,
-      getMovementBookShortLabel(m),
-      m.category,
-      m.counterparty,
-      m.status,
-      m.totalAmount,
-      `${m.makerName} (${m.makerEmployeeId})`,
-      m.supervisorName ? `${m.supervisorName} (${m.supervisorEmployeeId || ''})` : '',
-      m.checkerName ? `${m.checkerName} (${m.checkerEmployeeId || ''})` : '',
-      m.remarks || '',
-      m.rejectionReason || '',
-    ]),
-  ];
-  const wsTxns = XLSX.utils.aoa_to_sheet(txnRows);
-  wsTxns['!cols'] = [
-    { wch: 12 }, { wch: 12 }, { wch: 22 }, { wch: 20 }, { wch: 10 }, { wch: 22 },
-    { wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 24 }, { wch: 22 },
-    { wch: 22 }, { wch: 32 }, { wch: 24 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsTxns, 'Transactions Ledger');
+  if (sec.tellersAndBags) {
+    const tellerBagRows: Array<Array<string | number>> = [
+      ['Teller Activity Summary (A-Z)'],
+      ['Teller Number', 'Txns', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)', 'Cash Bags Held (LKR)', 'Cash Bags Issued (LKR)'],
+      ...report.tellerBreakdown.map((t) => [
+        t.tellerNumber,
+        t.movementCount,
+        t.lodgedLkr,
+        t.issuedLkr,
+        t.netLkr,
+        t.bagsHeldLkr,
+        t.bagsIssuedLkr,
+      ]),
+      [],
+      ['Teller Cash Bags Schedule'],
+      ['Teller Number', 'Branch Code', 'Lodge Date', 'Issued Date', 'Status', 'Amount (LKR)', 'Lodged By', 'Issued By', 'Remarks'],
+      ...report.tellerCashBags.map((b) => [
+        b.tellerNumber,
+        b.branchCode,
+        b.lodgeDate,
+        b.issuedDate || '',
+        b.status,
+        b.amountLkr,
+        `${b.lodgedByName} (${b.lodgedByEmployeeId})`,
+        b.issuedByName ? `${b.issuedByName} (${b.issuedByEmployeeId || ''})` : '',
+        b.remarks || '',
+      ]),
+    ];
+    const wsTellers = XLSX.utils.aoa_to_sheet(tellerBagRows);
+    wsTellers['!cols'] = [
+      { wch: 18 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 22 }, { wch: 26 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsTellers, 'Tellers & Cash Bags');
+  }
 
-  // Sheet 6: Cash Bags & Extensions
-  const bagExtRows: Array<Array<string | number>> = [
-    ['Teller Cash Bags Schedule'],
-    ['Teller Number', 'Branch Code', 'Lodge Date', 'Issued Date', 'Status', 'Amount (LKR)', 'Lodged By', 'Issued By', 'Remarks'],
-    ...report.tellerCashBags.map((b) => [
-      b.tellerNumber,
-      b.branchCode,
-      b.lodgeDate,
-      b.issuedDate || '',
-      b.status,
-      b.amountLkr,
-      `${b.lodgedByName} (${b.lodgedByEmployeeId})`,
-      b.issuedByName ? `${b.issuedByName} (${b.issuedByEmployeeId || ''})` : '',
-      b.remarks || '',
-    ]),
-    [],
-    ['Extension Branch Balances'],
-    ['Date', 'Extension Code', 'Extension Name', 'Parent Branch', 'Status', 'Total (LKR)', 'Submitted By', 'Supervisor', 'Manager'],
-    ...report.extensionBalances.map((e) => [
-      e.date,
-      e.branchCode,
-      e.branchName,
-      e.parentBranchCode,
-      e.status,
-      e.totalLkr,
-      `${e.submittedByName} (${e.submittedByEmployeeId})`,
-      e.supervisorName || '',
-      e.checkerName || '',
-    ]),
-  ];
-  const wsBagExt = XLSX.utils.aoa_to_sheet(bagExtRows);
-  wsBagExt['!cols'] = [
-    { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 18 },
-    { wch: 24 }, { wch: 24 }, { wch: 28 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsBagExt, 'Cash Bags & Extensions');
+  if (sec.dailyEod) {
+    const dailyRows: Array<Array<string | number>> = [
+      ['Date', 'Branches', 'Txns', 'Approved Lodged (LKR)', 'Approved Issued (LKR)', 'Approved Net (LKR)', 'All-Status Lodged (LKR)', 'All-Status Issued (LKR)', 'Opening Balance (LKR)', 'Closing Balance (LKR)', 'EOD Status', 'Verification Hash'],
+      ...report.dailyTrend.map((d) => [
+        d.date,
+        d.branchesCount,
+        d.movementCount,
+        d.approvedLodgedLkr,
+        d.approvedIssuedLkr,
+        d.netFlowLkr,
+        d.totalLodgedAllStatusesLkr,
+        d.totalIssuedAllStatusesLkr,
+        d.openingTotalLkr ?? '',
+        d.closingTotalLkr ?? '',
+        d.eodStatus,
+        d.verificationHash,
+      ]),
+    ];
+    const wsDaily = XLSX.utils.aoa_to_sheet(dailyRows);
+    wsDaily['!cols'] = [
+      { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 20 }, { wch: 20 }, { wch: 18 },
+      { wch: 20 }, { wch: 20 }, { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 28 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsDaily, 'Daily EOD History');
+  }
+
+  if (sec.extensions) {
+    const extRows: Array<Array<string | number>> = [
+      ['Date', 'Extension Code', 'Extension Name', 'Parent Branch', 'Status', 'Total (LKR)', 'Submitted By', 'Supervisor', 'Manager'],
+      ...report.extensionBalances.map((e) => [
+        e.date,
+        e.branchCode,
+        e.branchName,
+        e.parentBranchCode,
+        e.status,
+        e.totalLkr,
+        `${e.submittedByName} (${e.submittedByEmployeeId})`,
+        e.supervisorName || '',
+        e.checkerName || '',
+      ]),
+    ];
+    const wsExt = XLSX.utils.aoa_to_sheet(extRows);
+    wsExt['!cols'] = [
+      { wch: 12 }, { wch: 16 }, { wch: 24 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 24 }, { wch: 22 }, { wch: 22 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsExt, 'Extension Balances');
+  }
+
+  if (sec.auditLogs) {
+    const auditRows: Array<Array<string | number>> = [
+      ['Date', 'Branch', 'Action', 'Actor Name', 'Employee ID', 'Role', 'Target Type', 'Target ID', 'Amount (LKR)', 'Summary'],
+      ...report.filteredAuditLogs.map((a) => [
+        a.date,
+        a.branchCode,
+        a.action,
+        a.actorName,
+        a.actorEmployeeId,
+        a.actedAsRole || a.actorRole,
+        a.targetType,
+        a.targetId,
+        typeof a.amountLkr === 'number' ? a.amountLkr : '',
+        a.summary,
+      ]),
+    ];
+    const wsAudit = XLSX.utils.aoa_to_sheet(auditRows);
+    wsAudit['!cols'] = [
+      { wch: 12 }, { wch: 12 }, { wch: 22 }, { wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 24 }, { wch: 16 }, { wch: 48 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsAudit, 'Audit Trail');
+  }
 
   const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
   return new Blob([arrayBuffer], {
@@ -825,6 +952,7 @@ function buildDocxTable(headers: string[], rows: string[][], rightAlignCols: Set
 }
 
 export async function generatePeriodReportWord(report: ComputedPeriodReport): Promise<Blob> {
+  const sec = report.exportSections;
   const sectionsChildren: Array<Paragraph | Table> = [
     new Paragraph({
       heading: HeadingLevel.HEADING_1,
@@ -839,137 +967,248 @@ export async function generatePeriodReportWord(report: ComputedPeriodReport): Pr
       ],
     }),
     new Paragraph({
-      spacing: { after: 180 },
+      spacing: { after: 160 },
       children: [
         new TextRun({
-          text: `Scope: ${report.meta.scopeLabel}  |  Period: ${report.meta.periodLabel}  |  Generated: ${report.meta.generatedAt}  |  Prepared By: ${report.meta.preparedBy}`,
-          size: 18,
+          text: `Scope: ${report.meta.scopeLabel}  |  Period: ${report.meta.periodLabel}  |  Filters: ${formatFilterSummaryLine(report)}  |  Generated: ${report.meta.generatedAt}  |  Prepared By: ${report.meta.preparedBy}`,
+          size: 17,
           color: '475569',
         }),
       ],
     }),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 120, after: 80 },
-      children: [new TextRun({ text: '1. Executive Cash Flow Summary', bold: true, size: 24, color: '0F172A' })],
-    }),
-    buildDocxTable(
-      ['Summary Metric', 'Count / Reference', 'Amount (LKR)'],
-      [
-        ['Total Cash Lodging (+)', `${report.totals.lodgedCount} transaction(s)`, formatLkr(report.totals.totalLodgedLkr)],
-        ['Total Cash Issuing (-)', `${report.totals.issuedCount} transaction(s)`, formatLkr(report.totals.totalIssuedLkr)],
-        ['Net Vault Cash Flow', `${report.totals.totalTransactions} total txns`, fmtLkrSigned(report.totals.netFlowLkr)],
-        ['Gross Transaction Turnover', `${report.totals.totalTransactions} total txns`, formatLkr(report.totals.grossTurnoverLkr)],
-        ['Approved Cash Lodging (+)', `${report.totals.approvedLodgedCount} approved`, formatLkr(report.totals.approvedLodgedLkr)],
-        ['Approved Cash Issuing (-)', `${report.totals.approvedIssuedCount} approved`, formatLkr(report.totals.approvedIssuedLkr)],
-        ['Pending / Recommended / Rejected', `${report.totals.pendingTransactions} / ${report.totals.recommendedTransactions} / ${report.totals.rejectedTransactions}`, '-'],
-        ['EOD Registers Closed in Period', `${report.eodSummary.closedCount} of ${report.eodSummary.totalRecords}`, report.eodSummary.latestClosingTotalLkr !== null ? formatLkr(report.eodSummary.latestClosingTotalLkr) : '-'],
-        ['Teller Cash Bags Currently Held', `${report.cashBagSummary.heldCount} bag(s)`, formatLkr(report.cashBagSummary.heldTotalLkr)],
-        ['Authorized Extension Balances', `${report.extensionSummary.approvedCount} submission(s)`, formatLkr(report.extensionSummary.approvedTotalLkr)],
-      ],
-      new Set([2])
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 200, after: 80 },
-      children: [new TextRun({ text: '2. Four-Book Vault Breakdown', bold: true, size: 24, color: '0F172A' })],
-    }),
-    buildDocxTable(
-      ['Vault Book', 'Movements', 'Lodged (+)', 'Issued (-)', 'Net Flow'],
-      report.bookBreakdown.map((b) => [
-        b.label,
-        String(b.movementCount),
-        formatLkr(b.lodgedLkr),
-        formatLkr(b.issuedLkr),
-        fmtLkrSigned(b.netLkr),
-      ]),
-      new Set([1, 2, 3, 4])
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 200, after: 80 },
-      children: [new TextRun({ text: '3. Transaction Category Summary', bold: true, size: 24, color: '0F172A' })],
-    }),
-    buildDocxTable(
-      ['Category', 'Direction', 'Count', 'Total Amount', 'Share'],
-      report.categoryBreakdown.length > 0
-        ? report.categoryBreakdown.map((c) => [
-            c.category,
-            c.direction,
-            String(c.count),
-            formatLkr(c.totalLkr),
-            `${c.sharePct.toFixed(1)}%`,
-          ])
-        : [['No category transactions in period', '-', '0', formatLkr(0), '0%']],
-      new Set([2, 3, 4])
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 200, after: 80 },
-      children: [new TextRun({ text: '4. Teller Activity & Cash Bags Summary', bold: true, size: 24, color: '0F172A' })],
-    }),
-    buildDocxTable(
-      ['Teller No', 'Txns', 'Lodged (+)', 'Issued (-)', 'Net Flow', 'Bags Held'],
-      report.tellerBreakdown.length > 0
-        ? report.tellerBreakdown.map((t) => [
-            t.tellerNumber,
-            String(t.movementCount),
-            formatLkr(t.lodgedLkr),
-            formatLkr(t.issuedLkr),
-            fmtLkrSigned(t.netLkr),
-            formatLkr(t.bagsHeldLkr),
-          ])
-        : [['No teller activity recorded', '0', formatLkr(0), formatLkr(0), formatLkr(0), formatLkr(0)]],
-      new Set([1, 2, 3, 4, 5])
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 200, after: 80 },
-      children: [new TextRun({ text: '5. Daily Cash Flow & EOD History', bold: true, size: 24, color: '0F172A' })],
-    }),
-    buildDocxTable(
-      ['Date', 'Txns', 'Approved Lodged', 'Approved Issued', 'EOD Closing', 'Status'],
-      report.dailyTrend.length > 0
-        ? report.dailyTrend.map((d) => [
-            d.date,
-            String(d.movementCount),
-            formatLkr(d.approvedLodgedLkr),
-            formatLkr(d.approvedIssuedLkr),
-            d.closingTotalLkr !== null ? formatLkr(d.closingTotalLkr) : '-',
-            d.eodStatus,
-          ])
-        : [['No daily records in period', '0', formatLkr(0), formatLkr(0), '-', '-']],
-      new Set([1, 2, 3, 4])
-    ),
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      spacing: { before: 200, after: 80 },
-      children: [
-        new TextRun({
-          text: `6. Itemized Cash Movements Schedule (${report.filteredMovements.length})`,
-          bold: true,
-          size: 24,
-          color: '0F172A',
-        }),
-      ],
-    }),
-    buildDocxTable(
-      ['Date', 'Branch', 'Ref No', 'Direction', 'Category', 'Teller', 'Status', 'Amount (LKR)'],
-      report.filteredMovements.length > 0
-        ? report.filteredMovements.slice(0, 600).map((m) => [
-            m.date,
-            m.branchCode,
-            m.referenceNo,
-            m.direction,
-            m.category,
-            m.counterparty,
-            m.status,
-            formatLkr(m.totalAmount),
-          ])
-        : [['No movements matched filter', '-', '-', '-', '-', '-', '-', formatLkr(0)]],
-      new Set([7])
-    ),
   ];
+
+  if (sec.summary) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 120, after: 80 },
+        children: [new TextRun({ text: 'Executive Cash Flow & Transaction Totals', bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Summary Metric', 'Count / Reference', 'Amount (LKR)'],
+        [
+          ['Total Cash Lodging (+)', `${report.totals.lodgedCount} transaction(s)`, formatLkr(report.totals.totalLodgedLkr)],
+          ['Total Cash Issuing (-)', `${report.totals.issuedCount} transaction(s)`, formatLkr(report.totals.totalIssuedLkr)],
+          ['Net Vault Cash Flow', `${report.totals.totalTransactions} total txns`, fmtLkrSigned(report.totals.netFlowLkr)],
+          ['Gross Transaction Turnover', `${report.totals.totalTransactions} total txns`, formatLkr(report.totals.grossTurnoverLkr)],
+          ['Approved Cash Lodging (+)', `${report.totals.approvedLodgedCount} approved`, formatLkr(report.totals.approvedLodgedLkr)],
+          ['Approved Cash Issuing (-)', `${report.totals.approvedIssuedCount} approved`, formatLkr(report.totals.approvedIssuedLkr)],
+          ['Pending / Recommended / Rejected', `${report.totals.pendingTransactions} / ${report.totals.recommendedTransactions} / ${report.totals.rejectedTransactions}`, '-'],
+          ['EOD Registers Closed in Period', `${report.eodSummary.closedCount} of ${report.eodSummary.totalRecords}`, report.eodSummary.latestClosingTotalLkr !== null ? formatLkr(report.eodSummary.latestClosingTotalLkr) : '-'],
+          ['Teller Cash Bags Currently Held', `${report.cashBagSummary.heldCount} bag(s)`, formatLkr(report.cashBagSummary.heldTotalLkr)],
+          ['Authorized Extension Balances', `${report.extensionSummary.approvedCount} submission(s)`, formatLkr(report.extensionSummary.approvedTotalLkr)],
+        ],
+        new Set([2])
+      )
+    );
+  }
+
+  if (sec.lodging) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: `Cash Lodging (+) Transactions (${report.lodgingMovements.length} · ${formatLkr(report.totals.totalLodgedLkr)})`, bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Date', 'Branch', 'Ref No', 'Books', 'Category', 'Teller', 'Status', 'Amount (LKR)'],
+        report.lodgingMovements.length > 0
+          ? report.lodgingMovements.slice(0, 600).map((m) => [
+              m.date,
+              m.branchCode,
+              m.referenceNo,
+              getMovementBookShortLabel(m),
+              m.category,
+              m.counterparty,
+              m.status,
+              formatLkr(m.totalAmount),
+            ])
+          : [['No cash lodging transactions matched filters', '-', '-', '-', '-', '-', '-', formatLkr(0)]],
+        new Set([7])
+      )
+    );
+  }
+
+  if (sec.issuing) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: `Cash Issuing (-) Transactions (${report.issuingMovements.length} · ${formatLkr(report.totals.totalIssuedLkr)})`, bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Date', 'Branch', 'Ref No', 'Books', 'Category', 'Teller', 'Status', 'Amount (LKR)'],
+        report.issuingMovements.length > 0
+          ? report.issuingMovements.slice(0, 600).map((m) => [
+              m.date,
+              m.branchCode,
+              m.referenceNo,
+              getMovementBookShortLabel(m),
+              m.category,
+              m.counterparty,
+              m.status,
+              formatLkr(m.totalAmount),
+            ])
+          : [['No cash issuing transactions matched filters', '-', '-', '-', '-', '-', '-', formatLkr(0)]],
+        new Set([7])
+      )
+    );
+  }
+
+  if (sec.booksAndCategories) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: 'Four-Book Vault Breakdown', bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Vault Book', 'Movements', 'Lodged (+)', 'Issued (-)', 'Net Flow'],
+        report.bookBreakdown.map((b) => [
+          b.label,
+          String(b.movementCount),
+          formatLkr(b.lodgedLkr),
+          formatLkr(b.issuedLkr),
+          fmtLkrSigned(b.netLkr),
+        ]),
+        new Set([1, 2, 3, 4])
+      ),
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: 'Transaction Category Summary', bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Category', 'Direction', 'Count', 'Total Amount', 'Share'],
+        report.categoryBreakdown.length > 0
+          ? report.categoryBreakdown.map((c) => [
+              c.category,
+              c.direction,
+              String(c.count),
+              formatLkr(c.totalLkr),
+              `${c.sharePct.toFixed(1)}%`,
+            ])
+          : [['No category transactions in period', '-', '0', formatLkr(0), '0%']],
+        new Set([2, 3, 4])
+      )
+    );
+  }
+
+  if (sec.tellersAndBags) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: 'Teller Activity & Cash Bags Summary', bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Teller No', 'Txns', 'Lodged (+)', 'Issued (-)', 'Net Flow', 'Bags Held'],
+        report.tellerBreakdown.length > 0
+          ? report.tellerBreakdown.map((t) => [
+              t.tellerNumber,
+              String(t.movementCount),
+              formatLkr(t.lodgedLkr),
+              formatLkr(t.issuedLkr),
+              fmtLkrSigned(t.netLkr),
+              formatLkr(t.bagsHeldLkr),
+            ])
+          : [['No teller activity recorded', '0', formatLkr(0), formatLkr(0), formatLkr(0), formatLkr(0)]],
+        new Set([1, 2, 3, 4, 5])
+      ),
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 180, after: 80 },
+        children: [new TextRun({ text: `Teller Cash Bags Schedule (${report.tellerCashBags.length})`, bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Teller No', 'Branch', 'Lodge Date', 'Issued Date', 'Status', 'Amount (LKR)'],
+        report.tellerCashBags.length > 0
+          ? report.tellerCashBags.slice(0, 400).map((b) => [
+              b.tellerNumber,
+              b.branchCode,
+              b.lodgeDate,
+              b.issuedDate || '-',
+              b.status,
+              formatLkr(b.amountLkr),
+            ])
+          : [['No teller cash bags found', '-', '-', '-', '-', formatLkr(0)]],
+        new Set([5])
+      )
+    );
+  }
+
+  if (sec.dailyEod) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: 'Daily Cash Flow & EOD Register History', bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Date', 'Txns', 'Approved Lodged', 'Approved Issued', 'EOD Closing', 'Status'],
+        report.dailyTrend.length > 0
+          ? report.dailyTrend.map((d) => [
+              d.date,
+              String(d.movementCount),
+              formatLkr(d.approvedLodgedLkr),
+              formatLkr(d.approvedIssuedLkr),
+              d.closingTotalLkr !== null ? formatLkr(d.closingTotalLkr) : '-',
+              d.eodStatus,
+            ])
+          : [['No daily records in period', '0', formatLkr(0), formatLkr(0), '-', '-']],
+        new Set([1, 2, 3, 4])
+      )
+    );
+  }
+
+  if (sec.extensions) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: `Extension Branch Balances (${report.extensionBalances.length})`, bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Date', 'Extension', 'Parent', 'Status', 'Submitted By', 'Balance (LKR)'],
+        report.extensionBalances.length > 0
+          ? report.extensionBalances.slice(0, 300).map((e) => [
+              e.date,
+              `${e.branchCode} - ${e.branchName}`,
+              e.parentBranchCode,
+              e.status,
+              e.submittedByName,
+              formatLkr(e.totalLkr),
+            ])
+          : [['No extension branch balances found', '-', '-', '-', '-', formatLkr(0)]],
+        new Set([5])
+      )
+    );
+  }
+
+  if (sec.auditLogs) {
+    sectionsChildren.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 200, after: 80 },
+        children: [new TextRun({ text: `Audit Trail Events (${report.filteredAuditLogs.length})`, bold: true, size: 24, color: '0F172A' })],
+      }),
+      buildDocxTable(
+        ['Date', 'Branch', 'Action', 'Actor', 'Summary', 'Amount (LKR)'],
+        report.filteredAuditLogs.length > 0
+          ? report.filteredAuditLogs.slice(0, 300).map((a) => [
+              a.date,
+              a.branchCode,
+              a.action,
+              `${a.actorName} (${a.actedAsRole || a.actorRole})`,
+              a.summary,
+              typeof a.amountLkr === 'number' ? formatLkr(a.amountLkr) : '-',
+            ])
+          : [['No audit events found', '-', '-', '-', '-', '-']],
+        new Set([5])
+      )
+    );
+  }
 
   const doc = new Document({
     creator: 'Digital Cash Position',
@@ -998,57 +1237,135 @@ function escapeCsvField(val: unknown): string {
 }
 
 export function generatePeriodReportCsv(report: ComputedPeriodReport): Blob {
+  const sec = report.exportSections;
   const lines: string[] = [];
   const pushRow = (cols: Array<string | number | null | undefined>) => {
     lines.push(cols.map(escapeCsvField).join(','));
   };
 
-  pushRow(['Digital Cash Position - Period Report']);
-  pushRow(['Scope', report.meta.scopeLabel, 'Period', report.meta.periodLabel, 'Generated', report.meta.generatedAt]);
-  pushRow(['Total Cash Lodging (LKR)', report.totals.totalLodgedLkr, 'Total Cash Issuing (LKR)', report.totals.totalIssuedLkr, 'Net Flow (LKR)', report.totals.netFlowLkr]);
-  pushRow(['Total Transactions', report.totals.totalTransactions, 'Approved Lodged (LKR)', report.totals.approvedLodgedLkr, 'Approved Issued (LKR)', report.totals.approvedIssuedLkr]);
+  pushRow(['Digital Cash Position - Filtered Period Report']);
+  pushRow(['Scope', report.meta.scopeLabel, 'Period', report.meta.periodLabel, 'Filters', formatFilterSummaryLine(report), 'Generated', report.meta.generatedAt]);
   lines.push('');
 
-  pushRow(['Date', 'Branch Code', 'Branch Name', 'Reference No', 'Direction', 'Books', 'Category', 'Teller Number', 'Status', 'Amount (LKR)', 'Submitted By', 'Supervisor', 'Manager', 'Remarks']);
-  for (const m of report.filteredMovements) {
-    pushRow([
-      m.date,
-      m.branchCode,
-      m.branchName,
-      m.referenceNo,
-      m.direction,
-      getMovementBookShortLabel(m),
-      m.category,
-      m.counterparty,
-      m.status,
-      m.totalAmount,
-      `${m.makerName} (${m.makerEmployeeId})`,
-      m.supervisorName || '',
-      m.checkerName || '',
-      m.remarks || '',
-    ]);
+  if (sec.summary) {
+    pushRow(['SUMMARY TOTALS']);
+    pushRow(['Total Cash Lodging (LKR)', report.totals.totalLodgedLkr, 'Lodging Count', report.totals.lodgedCount]);
+    pushRow(['Total Cash Issuing (LKR)', report.totals.totalIssuedLkr, 'Issuing Count', report.totals.issuedCount]);
+    pushRow(['Net Flow (LKR)', report.totals.netFlowLkr, 'Total Transactions', report.totals.totalTransactions]);
+    pushRow(['Gross Turnover (LKR)', report.totals.grossTurnoverLkr, 'Closed EOD Registers', report.eodSummary.closedCount]);
+    lines.push('');
+  }
+
+  const appendMovementCsv = (label: string, list: VaultMovement[]) => {
+    pushRow([label]);
+    pushRow(['Date', 'Branch Code', 'Branch Name', 'Reference No', 'Direction', 'Books', 'Category', 'Teller Number', 'Status', 'Amount (LKR)', 'Submitted By', 'Supervisor', 'Manager', 'Remarks']);
+    for (const m of list) {
+      pushRow([
+        m.date,
+        m.branchCode,
+        m.branchName,
+        m.referenceNo,
+        m.direction,
+        getMovementBookShortLabel(m),
+        m.category,
+        m.counterparty,
+        m.status,
+        m.totalAmount,
+        `${m.makerName} (${m.makerEmployeeId})`,
+        m.supervisorName || '',
+        m.checkerName || '',
+        m.remarks || '',
+      ]);
+    }
+    lines.push('');
+  };
+
+  if (sec.lodging) appendMovementCsv('CASH LODGING (+) TRANSACTIONS', report.lodgingMovements);
+  if (sec.issuing) appendMovementCsv('CASH ISSUING (-) TRANSACTIONS', report.issuingMovements);
+
+  if (sec.booksAndCategories) {
+    pushRow(['FOUR-BOOK BREAKDOWN']);
+    pushRow(['Book', 'Movements', 'Lodged (LKR)', 'Issued (LKR)', 'Net Flow (LKR)']);
+    for (const b of report.bookBreakdown) {
+      pushRow([b.label, b.movementCount, b.lodgedLkr, b.issuedLkr, b.netLkr]);
+    }
+    lines.push('');
+    pushRow(['CATEGORY BREAKDOWN']);
+    pushRow(['Category', 'Direction', 'Count', 'Total (LKR)', 'Share %']);
+    for (const c of report.categoryBreakdown) {
+      pushRow([c.category, c.direction, c.count, c.totalLkr, c.sharePct]);
+    }
+    lines.push('');
+  }
+
+  if (sec.tellersAndBags) {
+    pushRow(['TELLER CASH BAGS']);
+    pushRow(['Teller No', 'Branch', 'Lodge Date', 'Issued Date', 'Status', 'Amount (LKR)', 'Lodged By', 'Issued By']);
+    for (const b of report.tellerCashBags) {
+      pushRow([b.tellerNumber, b.branchCode, b.lodgeDate, b.issuedDate || '', b.status, b.amountLkr, b.lodgedByName, b.issuedByName || '']);
+    }
+    lines.push('');
+  }
+
+  if (sec.dailyEod) {
+    pushRow(['DAILY EOD HISTORY']);
+    pushRow(['Date', 'Txns', 'Approved Lodged (LKR)', 'Approved Issued (LKR)', 'Net Flow (LKR)', 'EOD Closing (LKR)', 'Status']);
+    for (const d of report.dailyTrend) {
+      pushRow([d.date, d.movementCount, d.approvedLodgedLkr, d.approvedIssuedLkr, d.netFlowLkr, d.closingTotalLkr ?? '', d.eodStatus]);
+    }
+    lines.push('');
+  }
+
+  if (sec.extensions) {
+    pushRow(['EXTENSION BRANCH BALANCES']);
+    pushRow(['Date', 'Ext Code', 'Ext Name', 'Parent', 'Status', 'Balance (LKR)']);
+    for (const e of report.extensionBalances) {
+      pushRow([e.date, e.branchCode, e.branchName, e.parentBranchCode, e.status, e.totalLkr]);
+    }
+    lines.push('');
+  }
+
+  if (sec.auditLogs) {
+    pushRow(['AUDIT TRAIL EVENTS']);
+    pushRow(['Date', 'Branch', 'Action', 'Actor', 'Role', 'Amount (LKR)', 'Summary']);
+    for (const a of report.filteredAuditLogs) {
+      pushRow([a.date, a.branchCode, a.action, a.actorName, a.actedAsRole || a.actorRole, a.amountLkr ?? '', a.summary]);
+    }
   }
 
   return new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
 }
 
 export function generatePeriodReportJson(report: ComputedPeriodReport): Blob {
-  const payload = {
+  const sec = report.exportSections;
+  const payload: Record<string, unknown> = {
     meta: report.meta,
-    totals: report.totals,
-    eodSummary: report.eodSummary,
-    cashBagSummary: report.cashBagSummary,
-    extensionSummary: report.extensionSummary,
-    bookBreakdown: report.bookBreakdown,
-    statusBreakdown: report.statusBreakdown,
-    categoryBreakdown: report.categoryBreakdown,
-    tellerBreakdown: report.tellerBreakdown,
-    dailyTrend: report.dailyTrend,
-    movements: report.filteredMovements,
-    dailyBalances: report.dailyBalances,
-    extensionBalances: report.extensionBalances,
-    tellerCashBags: report.tellerCashBags,
+    exportSections: sec,
   };
+  if (sec.summary) {
+    payload.totals = report.totals;
+    payload.statusBreakdown = report.statusBreakdown;
+    payload.eodSummary = report.eodSummary;
+    payload.cashBagSummary = report.cashBagSummary;
+    payload.extensionSummary = report.extensionSummary;
+  }
+  if (sec.lodging) payload.cashLodgingMovements = report.lodgingMovements;
+  if (sec.issuing) payload.cashIssuingMovements = report.issuingMovements;
+  if (sec.booksAndCategories) {
+    payload.bookBreakdown = report.bookBreakdown;
+    payload.categoryBreakdown = report.categoryBreakdown;
+  }
+  if (sec.tellersAndBags) {
+    payload.tellerBreakdown = report.tellerBreakdown;
+    payload.tellerCashBags = report.tellerCashBags;
+  }
+  if (sec.dailyEod) {
+    payload.dailyTrend = report.dailyTrend;
+    payload.dailyBalances = report.dailyBalances;
+  }
+  if (sec.extensions) payload.extensionBalances = report.extensionBalances;
+  if (sec.auditLogs) payload.auditLogs = report.filteredAuditLogs;
+
   return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
 }
 
@@ -1061,6 +1378,22 @@ function escapeHtml(val: unknown): string {
 }
 
 export function generatePeriodReportHtml(report: ComputedPeriodReport): Blob {
+  const sec = report.exportSections;
+
+  const renderMovementTableHtml = (title: string, list: VaultMovement[]) => `
+    <h2>${escapeHtml(title)} (${list.length})</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Branch</th><th>Ref No</th><th>Direction</th><th>Books</th><th>Category</th><th>Teller</th><th>Status</th><th class="num">Amount (LKR)</th><th>Remarks</th></tr></thead>
+      <tbody>
+        ${
+          list.length > 0
+            ? list.map((m) => `<tr><td>${escapeHtml(m.date)}</td><td>${escapeHtml(m.branchCode)}</td><td>${escapeHtml(m.referenceNo)}</td><td>${escapeHtml(m.direction)}</td><td>${escapeHtml(getMovementBookShortLabel(m))}</td><td>${escapeHtml(m.category)}</td><td>${escapeHtml(m.counterparty)}</td><td>${escapeHtml(m.status)}</td><td class="num">${escapeHtml(formatLkr(m.totalAmount))}</td><td>${escapeHtml(m.remarks || '—')}</td></tr>`).join('')
+            : '<tr><td colspan="10">No matching transactions.</td></tr>'
+        }
+      </tbody>
+    </table>
+  `;
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -1085,44 +1418,64 @@ export function generatePeriodReportHtml(report: ComputedPeriodReport): Blob {
 </style>
 </head>
 <body>
-  <h1>Digital Cash Position — Period Vault &amp; Cash Movement Report</h1>
+  <h1>Digital Cash Position — Filtered Vault &amp; Cash Movement Report</h1>
   <div class="meta">
     <strong>Scope:</strong> ${escapeHtml(report.meta.scopeLabel)} &middot;
     <strong>Period:</strong> ${escapeHtml(report.meta.periodLabel)} &middot;
+    <strong>Filters:</strong> ${escapeHtml(formatFilterSummaryLine(report))} &middot;
     <strong>Prepared By:</strong> ${escapeHtml(report.meta.preparedBy)} &middot;
     <strong>Generated:</strong> ${escapeHtml(report.meta.generatedAt)}
   </div>
 
-  <div class="kpis">
-    <div class="kpi"><div class="kpi-label">Total Cash Lodging (+)</div><div class="kpi-val">${escapeHtml(formatLkr(report.totals.totalLodgedLkr))}</div><div>${report.totals.lodgedCount} txns</div></div>
-    <div class="kpi"><div class="kpi-label">Total Cash Issuing (-)</div><div class="kpi-val">${escapeHtml(formatLkr(report.totals.totalIssuedLkr))}</div><div>${report.totals.issuedCount} txns</div></div>
-    <div class="kpi"><div class="kpi-label">Net Vault Flow</div><div class="kpi-val">${escapeHtml(fmtLkrSigned(report.totals.netFlowLkr))}</div><div>Approved: ${escapeHtml(fmtLkrSigned(report.totals.approvedNetFlowLkr))}</div></div>
-    <div class="kpi"><div class="kpi-label">Transactions &amp; Turnover</div><div class="kpi-val">${report.totals.totalTransactions} Txns</div><div>${escapeHtml(formatLkr(report.totals.grossTurnoverLkr))}</div></div>
-  </div>
+  ${
+    sec.summary
+      ? `<div class="kpis">
+          <div class="kpi"><div class="kpi-label">Total Cash Lodging (+)</div><div class="kpi-val">${escapeHtml(formatLkr(report.totals.totalLodgedLkr))}</div><div>${report.totals.lodgedCount} txns</div></div>
+          <div class="kpi"><div class="kpi-label">Total Cash Issuing (-)</div><div class="kpi-val">${escapeHtml(formatLkr(report.totals.totalIssuedLkr))}</div><div>${report.totals.issuedCount} txns</div></div>
+          <div class="kpi"><div class="kpi-label">Net Vault Flow</div><div class="kpi-val">${escapeHtml(fmtLkrSigned(report.totals.netFlowLkr))}</div><div>Approved: ${escapeHtml(fmtLkrSigned(report.totals.approvedNetFlowLkr))}</div></div>
+          <div class="kpi"><div class="kpi-label">Transactions &amp; Turnover</div><div class="kpi-val">${report.totals.totalTransactions} Txns</div><div>${escapeHtml(formatLkr(report.totals.grossTurnoverLkr))}</div></div>
+        </div>`
+      : ''
+  }
 
-  <h2>1. Four-Book Breakdown</h2>
-  <table>
-    <thead><tr><th>Vault Book</th><th class="num">Txns</th><th class="num">Lodged (+)</th><th class="num">Issued (-)</th><th class="num">Net Flow</th></tr></thead>
-    <tbody>
-      ${report.bookBreakdown.map((b) => `<tr><td>${escapeHtml(b.label)}</td><td class="num">${b.movementCount}</td><td class="num">${escapeHtml(formatLkr(b.lodgedLkr))}</td><td class="num">${escapeHtml(formatLkr(b.issuedLkr))}</td><td class="num">${escapeHtml(fmtLkrSigned(b.netLkr))}</td></tr>`).join('')}
-    </tbody>
-  </table>
+  ${sec.lodging ? renderMovementTableHtml(`Cash Lodging (+) Schedule — ${formatLkr(report.totals.totalLodgedLkr)}`, report.lodgingMovements) : ''}
+  ${sec.issuing ? renderMovementTableHtml(`Cash Issuing (-) Schedule — ${formatLkr(report.totals.totalIssuedLkr)}`, report.issuingMovements) : ''}
 
-  <h2>2. Daily Cash Flow &amp; EOD History (${report.dailyTrend.length})</h2>
-  <table>
-    <thead><tr><th>Date</th><th class="num">Txns</th><th class="num">Approved Lodged (+)</th><th class="num">Approved Issued (-)</th><th class="num">EOD Closing</th><th>Status</th></tr></thead>
-    <tbody>
-      ${report.dailyTrend.map((d) => `<tr><td class="num" style="text-align:left">${escapeHtml(d.date)}</td><td class="num">${d.movementCount}</td><td class="num">${escapeHtml(formatLkr(d.approvedLodgedLkr))}</td><td class="num">${escapeHtml(formatLkr(d.approvedIssuedLkr))}</td><td class="num">${d.closingTotalLkr !== null ? escapeHtml(formatLkr(d.closingTotalLkr)) : '—'}</td><td>${escapeHtml(d.eodStatus)}</td></tr>`).join('')}
-    </tbody>
-  </table>
+  ${
+    sec.booksAndCategories
+      ? `<h2>Four-Book Breakdown</h2>
+         <table>
+           <thead><tr><th>Vault Book</th><th class="num">Txns</th><th class="num">Lodged (+)</th><th class="num">Issued (-)</th><th class="num">Net Flow</th></tr></thead>
+           <tbody>
+             ${report.bookBreakdown.map((b) => `<tr><td>${escapeHtml(b.label)}</td><td class="num">${b.movementCount}</td><td class="num">${escapeHtml(formatLkr(b.lodgedLkr))}</td><td class="num">${escapeHtml(formatLkr(b.issuedLkr))}</td><td class="num">${escapeHtml(fmtLkrSigned(b.netLkr))}</td></tr>`).join('')}
+           </tbody>
+         </table>`
+      : ''
+  }
 
-  <h2>3. Itemized Cash Movements (${report.filteredMovements.length})</h2>
-  <table>
-    <thead><tr><th>Date</th><th>Branch</th><th>Ref No</th><th>Direction</th><th>Books</th><th>Category</th><th>Teller</th><th>Status</th><th class="num">Amount (LKR)</th><th>Remarks</th></tr></thead>
-    <tbody>
-      ${report.filteredMovements.map((m) => `<tr><td>${escapeHtml(m.date)}</td><td>${escapeHtml(m.branchCode)}</td><td>${escapeHtml(m.referenceNo)}</td><td>${escapeHtml(m.direction)}</td><td>${escapeHtml(getMovementBookShortLabel(m))}</td><td>${escapeHtml(m.category)}</td><td>${escapeHtml(m.counterparty)}</td><td>${escapeHtml(m.status)}</td><td class="num">${escapeHtml(formatLkr(m.totalAmount))}</td><td>${escapeHtml(m.remarks || '—')}</td></tr>`).join('')}
-    </tbody>
-  </table>
+  ${
+    sec.dailyEod
+      ? `<h2>Daily Cash Flow &amp; EOD History (${report.dailyTrend.length})</h2>
+         <table>
+           <thead><tr><th>Date</th><th class="num">Txns</th><th class="num">Approved Lodged (+)</th><th class="num">Approved Issued (-)</th><th class="num">EOD Closing</th><th>Status</th></tr></thead>
+           <tbody>
+             ${report.dailyTrend.map((d) => `<tr><td class="num" style="text-align:left">${escapeHtml(d.date)}</td><td class="num">${d.movementCount}</td><td class="num">${escapeHtml(formatLkr(d.approvedLodgedLkr))}</td><td class="num">${escapeHtml(formatLkr(d.approvedIssuedLkr))}</td><td class="num">${d.closingTotalLkr !== null ? escapeHtml(formatLkr(d.closingTotalLkr)) : '—'}</td><td>${escapeHtml(d.eodStatus)}</td></tr>`).join('')}
+           </tbody>
+         </table>`
+      : ''
+  }
+
+  ${
+    sec.auditLogs
+      ? `<h2>Audit Trail Events (${report.filteredAuditLogs.length})</h2>
+         <table>
+           <thead><tr><th>Date</th><th>Branch</th><th>Action</th><th>Actor</th><th>Summary</th><th class="num">Amount (LKR)</th></tr></thead>
+           <tbody>
+             ${report.filteredAuditLogs.map((a) => `<tr><td>${escapeHtml(a.date)}</td><td>${escapeHtml(a.branchCode)}</td><td>${escapeHtml(a.action)}</td><td>${escapeHtml(a.actorName)}</td><td>${escapeHtml(a.summary)}</td><td class="num">${typeof a.amountLkr === 'number' ? escapeHtml(formatLkr(a.amountLkr)) : '—'}</td></tr>`).join('')}
+           </tbody>
+         </table>`
+      : ''
+  }
 </body>
 </html>`;
   return new Blob([html], { type: 'text/html;charset=utf-8' });

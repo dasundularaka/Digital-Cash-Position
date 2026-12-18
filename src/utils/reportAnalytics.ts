@@ -5,8 +5,10 @@ import {
   MovementDirection,
   MovementStatus,
   ReportBranchScope,
+  ReportExportSections,
   ReportPeriodPreset,
   TellerCashBag,
+  VaultAuditLog,
   VaultBookType,
   VaultMovement,
   VaultMovementBookType,
@@ -18,6 +20,17 @@ import {
   VAULT_BOOKS,
 } from './vaultMath';
 
+export const DEFAULT_EXPORT_SECTIONS: ReportExportSections = {
+  summary: true,
+  lodging: true,
+  issuing: true,
+  booksAndCategories: true,
+  tellersAndBags: true,
+  dailyEod: true,
+  extensions: true,
+  auditLogs: true,
+};
+
 export interface ReportFilterOptions {
   preset: ReportPeriodPreset;
   periodLabel: string;
@@ -28,11 +41,15 @@ export interface ReportFilterOptions {
   branchCode: string;
   branchName: string;
   scopeLabel: string;
+  branchFilter: string;
   directionFilter: 'ALL' | MovementDirection;
   statusFilter: 'ALL' | MovementStatus;
   bookFilter: VaultMovementBookType;
+  categoryFilter: string;
+  tellerFilter: string;
   searchQuery: string;
   preparedBy: string;
+  exportSections: ReportExportSections;
 }
 
 export interface ReportStatusRow {
@@ -96,10 +113,14 @@ export interface ReportDailyRow {
 
 export interface ComputedPeriodReport {
   meta: ReportFilterOptions & { generatedAt: string };
+  exportSections: ReportExportSections;
   filteredMovements: VaultMovement[];
+  lodgingMovements: VaultMovement[];
+  issuingMovements: VaultMovement[];
   dailyBalances: DailyBalanceRecord[];
   extensionBalances: ExtensionBranchBalance[];
   tellerCashBags: TellerCashBag[];
+  filteredAuditLogs: VaultAuditLog[];
   auditLogCount: number;
   totals: {
     totalTransactions: number;
@@ -153,10 +174,79 @@ export interface ComputedPeriodReport {
   dailyTrend: ReportDailyRow[];
 }
 
+export function extractReportFilterOptions(data: BranchPeriodReportData): {
+  branches: Array<{ code: string; name: string }>;
+  categories: string[];
+  tellers: string[];
+} {
+  const branchMap = new Map<string, string>();
+  const categorySet = new Set<string>();
+  const tellerMap = new Map<string, string>();
+
+  for (const m of data.movements) {
+    if (m.branchCode) {
+      branchMap.set(m.branchCode, m.branchName || m.branchCode);
+    }
+    if (m.category && m.category.trim()) {
+      categorySet.add(m.category.trim());
+    }
+    const rawTeller = (m.counterparty || '').trim();
+    if (rawTeller) {
+      const key = normalizeTellerNumber(rawTeller);
+      if (key && !tellerMap.has(key)) {
+        tellerMap.set(key, rawTeller.toUpperCase());
+      }
+    }
+  }
+
+  for (const d of data.dailyBalances) {
+    if (d.branchCode && !branchMap.has(d.branchCode)) {
+      branchMap.set(d.branchCode, d.branchName || d.branchCode);
+    }
+  }
+
+  for (const b of data.tellerCashBags) {
+    if (b.branchCode && !branchMap.has(b.branchCode)) {
+      branchMap.set(b.branchCode, b.branchName || b.branchCode);
+    }
+    const rawTeller = (b.tellerNumber || '').trim();
+    if (rawTeller) {
+      const key = normalizeTellerNumber(rawTeller);
+      if (key && !tellerMap.has(key)) {
+        tellerMap.set(key, rawTeller.toUpperCase());
+      }
+    }
+  }
+
+  return {
+    branches: Array.from(branchMap.entries())
+      .map(([code, name]) => ({ code, name }))
+      .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })),
+    categories: Array.from(categorySet).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    ),
+    tellers: Array.from(tellerMap.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    ),
+  };
+}
+
 export function matchesMovementFilters(
   m: VaultMovement,
-  filters: Pick<ReportFilterOptions, 'directionFilter' | 'statusFilter' | 'bookFilter' | 'searchQuery'>
+  filters: Pick<
+    ReportFilterOptions,
+    | 'branchFilter'
+    | 'directionFilter'
+    | 'statusFilter'
+    | 'bookFilter'
+    | 'categoryFilter'
+    | 'tellerFilter'
+    | 'searchQuery'
+  >
 ): boolean {
+  if (filters.branchFilter !== 'ALL' && m.branchCode !== filters.branchFilter) {
+    return false;
+  }
   if (filters.directionFilter !== 'ALL' && m.direction !== filters.directionFilter) {
     return false;
   }
@@ -166,6 +256,18 @@ export function matchesMovementFilters(
   if (filters.bookFilter !== 'ALL') {
     const bookAmts = getMovementBookAmounts(m);
     if ((bookAmts[filters.bookFilter] || 0) <= 0 && m.bookType !== filters.bookFilter) {
+      return false;
+    }
+  }
+  if (filters.categoryFilter !== 'ALL') {
+    if ((m.category || '').trim().toLowerCase() !== filters.categoryFilter.trim().toLowerCase()) {
+      return false;
+    }
+  }
+  if (filters.tellerFilter !== 'ALL') {
+    const targetKey = normalizeTellerNumber(filters.tellerFilter);
+    const mKey = normalizeTellerNumber(m.counterparty || '');
+    if (mKey !== targetKey) {
       return false;
     }
   }
@@ -196,6 +298,39 @@ export function buildComputedPeriodReport(
   options: ReportFilterOptions
 ): ComputedPeriodReport {
   const filteredMovements = data.movements.filter((m) => matchesMovementFilters(m, options));
+  const lodgingMovements = filteredMovements.filter((m) => m.direction === 'LODGED');
+  const issuingMovements = filteredMovements.filter((m) => m.direction === 'ISSUED');
+
+  const filteredDailyBalances = data.dailyBalances.filter((d) =>
+    options.branchFilter === 'ALL' ? true : d.branchCode === options.branchFilter
+  );
+
+  const filteredExtensions = data.extensionBalances.filter((e) => {
+    if (options.branchFilter !== 'ALL' && e.branchCode !== options.branchFilter && e.parentBranchCode !== options.branchFilter) {
+      return false;
+    }
+    if (options.statusFilter !== 'ALL' && e.status !== options.statusFilter) {
+      return false;
+    }
+    const q = options.searchQuery.trim().toLowerCase();
+    if (q) {
+      const hay = `${e.branchCode} ${e.branchName} ${e.parentBranchCode} ${e.submittedByName} ${e.checkerName || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const searchLower = options.searchQuery.trim().toLowerCase();
+  const filteredAuditLogs = data.auditLogs.filter((a) => {
+    if (options.branchFilter !== 'ALL' && a.branchCode !== options.branchFilter) {
+      return false;
+    }
+    if (searchLower) {
+      const hay = `${a.action} ${a.branchCode} ${a.actorName} ${a.actorEmployeeId} ${a.summary} ${a.targetType}`.toLowerCase();
+      if (!hay.includes(searchLower)) return false;
+    }
+    return true;
+  });
 
   let lodgedCount = 0;
   let totalLodgedLkr = 0;
@@ -372,14 +507,13 @@ export function buildComputedPeriodReport(
     }
   }
 
-  for (const b of data.dailyBalances) {
+  for (const b of filteredDailyBalances) {
     const dAcc = ensureDaily(b.date);
     dAcc.branches.add(b.branchCode);
     dAcc.eodRecords.push(b);
   }
 
-  // Latest closing balances per book (from latest closed/recorded dailyBalance)
-  const latestDaily = data.dailyBalances[0];
+  const latestDaily = filteredDailyBalances[0];
   if (latestDaily?.expectedClosingBooks) {
     for (const book of VAULT_BOOKS) {
       const counts = latestDaily.expectedClosingBooks[book.type];
@@ -393,9 +527,16 @@ export function buildComputedPeriodReport(
     }
   }
 
-  // Teller cash bag summaries within range
-  const searchLower = options.searchQuery.trim().toLowerCase();
+  // Teller cash bag summaries within range & filters
   const filteredBags = data.tellerCashBags.filter((bag) => {
+    if (options.branchFilter !== 'ALL' && bag.branchCode !== options.branchFilter) {
+      return false;
+    }
+    if (options.tellerFilter !== 'ALL') {
+      if (normalizeTellerNumber(bag.tellerNumber) !== normalizeTellerNumber(options.tellerFilter)) {
+        return false;
+      }
+    }
     if (!searchLower) return true;
     return [
       bag.tellerNumber,
@@ -504,18 +645,18 @@ export function buildComputedPeriodReport(
       };
     });
 
-  const sortedBalancesAsc = [...data.dailyBalances].sort((a, b) =>
+  const sortedBalancesAsc = [...filteredDailyBalances].sort((a, b) =>
     (a.date || '').localeCompare(b.date || '')
   );
   const earliestRecord = sortedBalancesAsc[0] || null;
   const latestRecord = sortedBalancesAsc[sortedBalancesAsc.length - 1] || null;
-  const closedBalancesCount = data.dailyBalances.filter((b) => b.status === 'CLOSED').length;
+  const closedBalancesCount = filteredDailyBalances.filter((b) => b.status === 'CLOSED').length;
 
-  const approvedExts = data.extensionBalances.filter((e) => e.status === 'APPROVED');
-  const pendingExts = data.extensionBalances.filter(
+  const approvedExts = filteredExtensions.filter((e) => e.status === 'APPROVED');
+  const pendingExts = filteredExtensions.filter(
     (e) => e.status === 'PENDING' || e.status === 'RECOMMENDED'
   );
-  const rejectedExts = data.extensionBalances.filter((e) => e.status === 'REJECTED');
+  const rejectedExts = filteredExtensions.filter((e) => e.status === 'REJECTED');
 
   const totalTransactions = filteredMovements.length;
   const grossTurnoverLkr = totalLodgedLkr + totalIssuedLkr;
@@ -528,11 +669,15 @@ export function buildComputedPeriodReport(
         timeStyle: 'medium',
       }),
     },
+    exportSections: options.exportSections,
     filteredMovements,
-    dailyBalances: data.dailyBalances,
-    extensionBalances: data.extensionBalances,
+    lodgingMovements,
+    issuingMovements,
+    dailyBalances: filteredDailyBalances,
+    extensionBalances: filteredExtensions,
     tellerCashBags: filteredBags,
-    auditLogCount: data.auditLogs.length,
+    filteredAuditLogs,
+    auditLogCount: filteredAuditLogs.length,
     totals: {
       totalTransactions,
       lodgedCount,
@@ -553,9 +698,9 @@ export function buildComputedPeriodReport(
       rejectedTransactions,
     },
     eodSummary: {
-      totalRecords: data.dailyBalances.length,
+      totalRecords: filteredDailyBalances.length,
       closedCount: closedBalancesCount,
-      openCount: data.dailyBalances.length - closedBalancesCount,
+      openCount: filteredDailyBalances.length - closedBalancesCount,
       earliestDate: earliestRecord?.date || null,
       earliestOpeningTotalLkr: earliestRecord ? Number(earliestRecord.openingTotalLkr || 0) : null,
       latestDate: latestRecord?.date || null,
@@ -573,7 +718,7 @@ export function buildComputedPeriodReport(
       issuedInPeriodLkr,
     },
     extensionSummary: {
-      totalRecords: data.extensionBalances.length,
+      totalRecords: filteredExtensions.length,
       approvedCount: approvedExts.length,
       approvedTotalLkr: approvedExts.reduce((s, e) => s + Number(e.totalLkr || 0), 0),
       pendingCount: pendingExts.length,

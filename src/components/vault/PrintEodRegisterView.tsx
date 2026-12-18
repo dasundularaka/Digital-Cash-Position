@@ -23,7 +23,7 @@ import {
   getDayOfWeekName,
   getMovementBookShortLabel,
 } from '../../utils/vaultMath';
-import { finalizeAndLockEodRegister } from '../../services/vaultService';
+import { extractReadableFirebaseError, finalizeAndLockEodRegister } from '../../services/vaultService';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface PrintEodRegisterViewProps {
@@ -156,7 +156,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
       });
       setLockConfirmOpen(false);
     } catch (err) {
-      setLockError(err instanceof Error ? err.message : 'Failed to lock EOD register.');
+      setLockError(extractReadableFirebaseError(err, 'Failed to lock EOD register.', 'Lock EOD Register'));
       setLockConfirmOpen(false);
     } finally {
       setLocking(false);
