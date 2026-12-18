@@ -13,7 +13,6 @@ import {
   Printer,
   Settings2,
   ThumbsUp,
-  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -22,7 +21,6 @@ import {
   ExtensionBranchBalance,
   FourBookCounts,
   TellerCashBag,
-  TellerCashBagGroup,
   VaultBookType,
   VaultBranch,
   VaultMovement,
@@ -39,15 +37,12 @@ import {
   getBookMeta,
   getMovementBookShortLabel,
   normalizeFourBookCounts,
-  normalizeTellerNumber,
   VAULT_BOOKS,
 } from '../../utils/vaultMath';
 import { DenominationMatrixInput } from './DenominationMatrixInput';
+import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 import {
   approveExtensionBranchBalance,
-  deleteSameDayTellerCashBag,
-  issueTellerCashBags,
-  lodgeTellerCashBag,
   recommendExtensionBranchBalance,
   rejectExtensionBranchBalance,
   saveBranchOpeningBalance,
@@ -112,16 +107,19 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
   const [savingExtBalance, setSavingExtBalance] = useState(false);
   const [hasInvalidExtValues, setHasInvalidExtValues] = useState(false);
   const [extActionBusyId, setExtActionBusyId] = useState<string | null>(null);
-  const [extRejectingId, setExtRejectingId] = useState<string | null>(null);
-  const [extRejectReason, setExtRejectReason] = useState('');
-
-  // Teller Cash Bags (Non-Denominated) State
-  const [bagTellerNo, setBagTellerNo] = useState('');
-  const [bagAmountInput, setBagAmountInput] = useState('');
-  const [bagRemarks, setBagRemarks] = useState('');
-  const [savingBag, setSavingBag] = useState(false);
-  const [bagError, setBagError] = useState<string | null>(null);
-  const [bagBusyTellerKey, setBagBusyTellerKey] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    tone: ConfirmDialogTone;
+    details?: ConfirmDialogDetail[];
+    inputLabel?: string;
+    inputPlaceholder?: string;
+    inputRequired?: boolean;
+    inputMinLength?: number;
+    action: (inputValue: string) => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const grandOpening = reconciliations.reduce((s, r) => s + r.openingTotalLkr, 0);
   const grandIssued = reconciliations.reduce((s, r) => s + r.issuedTotalLkr, 0);
@@ -202,82 +200,7 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
     [tellerCashBags, selectedDate]
   );
 
-  const normalizedDraftTeller = normalizeTellerNumber(bagTellerNo);
-  const existingDraftTellerGroup = normalizedDraftTeller
-    ? bagSummary.heldGroups.find((g) => g.tellerKey === normalizedDraftTeller) || null
-    : null;
-  const parsedDraftBagAmount = Number(bagAmountInput);
   const totalVaultWithBagsLkr = grandExpected + bagSummary.heldClosingLkr;
-
-  const canOperateTellerBags = !isClosed;
-
-  const handleLodgeBag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBagError(null);
-    const teller = normalizeTellerNumber(bagTellerNo);
-    const amt = Number(bagAmountInput);
-    if (!teller) {
-      setBagError('Enter a valid Teller Number (e.g. T-01).');
-      return;
-    }
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setBagError('Enter a valid cash bag amount greater than LKR 0.00.');
-      return;
-    }
-    setSavingBag(true);
-    try {
-      await lodgeTellerCashBag({
-        actor: user,
-        branchCode,
-        branchName,
-        tellerNumber: teller,
-        amountLkr: amt,
-        lodgeDate: selectedDate,
-        remarks: bagRemarks,
-      });
-      setBagTellerNo('');
-      setBagAmountInput('');
-      setBagRemarks('');
-    } catch (err) {
-      setBagError(err instanceof Error ? err.message : 'Failed to lodge teller cash bag.');
-    } finally {
-      setSavingBag(false);
-    }
-  };
-
-  const handleIssueTellerBag = async (group: TellerCashBagGroup) => {
-    setBagError(null);
-    setBagBusyTellerKey(group.tellerKey);
-    try {
-      await issueTellerCashBags({
-        actor: user,
-        branchCode,
-        tellerNumber: group.tellerNumber,
-        bags: group.bags,
-        issuedDate: selectedDate,
-      });
-    } catch (err) {
-      setBagError(err instanceof Error ? err.message : 'Failed to issue teller cash bag.');
-    } finally {
-      setBagBusyTellerKey(null);
-    }
-  };
-
-  const handleDeleteSameDayBag = async (group: TellerCashBagGroup) => {
-    if (!group.canDeleteSameDay || group.bags.length === 0) return;
-    setBagError(null);
-    setBagBusyTellerKey(group.tellerKey);
-    try {
-      await deleteSameDayTellerCashBag({
-        actor: user,
-        bag: group.bags[0],
-      });
-    } catch (err) {
-      setBagError(err instanceof Error ? err.message : 'Failed to remove cash bag entry.');
-    } finally {
-      setBagBusyTellerKey(null);
-    }
-  };
 
   const reviewableCount =
     user.role === 'SUPERVISOR'
@@ -322,37 +245,82 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
     }
   };
 
-  const handleRecommendExt = async (bal: ExtensionBranchBalance) => {
-    setExtActionBusyId(bal.id);
-    try {
-      await recommendExtensionBranchBalance({ balance: bal, supervisor: user });
-    } finally {
-      setExtActionBusyId(null);
-    }
+  const requestRecommendExt = (bal: ExtensionBranchBalance) => {
+    setConfirmState({
+      title: 'Recommend Extension Balance',
+      description: `Recommend ${bal.branchCode} (${bal.branchName}) balance for Manager authorization?`,
+      confirmLabel: 'Confirm Recommend',
+      tone: 'indigo',
+      details: [
+        { label: 'Extension Branch', value: `${bal.branchCode} — ${bal.branchName}` },
+        { label: 'Main Branch', value: bal.parentBranchCode },
+        { label: 'Date', value: bal.date },
+        { label: 'Chief Teller', value: bal.submittedByName },
+        { label: 'Declared Total', value: formatLkr(bal.totalLkr) },
+      ],
+      action: async () => {
+        setExtActionBusyId(bal.id);
+        try {
+          await recommendExtensionBranchBalance({ balance: bal, supervisor: user });
+        } finally {
+          setExtActionBusyId(null);
+        }
+      },
+    });
   };
 
-  const handleApproveExt = async (bal: ExtensionBranchBalance) => {
-    setExtActionBusyId(bal.id);
-    try {
-      await approveExtensionBranchBalance({ balance: bal, checker: user });
-    } finally {
-      setExtActionBusyId(null);
-    }
+  const requestApproveExt = (bal: ExtensionBranchBalance) => {
+    setConfirmState({
+      title: 'Authorize Extension Balance',
+      description: `Finalize and include ${bal.branchCode} (${bal.branchName}) balance in Main Branch consolidated position?`,
+      confirmLabel: 'Confirm Authorize',
+      tone: 'emerald',
+      details: [
+        { label: 'Extension Branch', value: `${bal.branchCode} — ${bal.branchName}` },
+        { label: 'Main Branch', value: bal.parentBranchCode },
+        { label: 'Date', value: bal.date },
+        { label: 'Submitted By', value: bal.submittedByName },
+        { label: 'Authorized Total', value: formatLkr(bal.totalLkr) },
+      ],
+      action: async () => {
+        setExtActionBusyId(bal.id);
+        try {
+          await approveExtensionBranchBalance({ balance: bal, checker: user });
+        } finally {
+          setExtActionBusyId(null);
+        }
+      },
+    });
   };
 
-  const handleRejectExtConfirm = async (bal: ExtensionBranchBalance) => {
-    setExtActionBusyId(bal.id);
-    try {
-      await rejectExtensionBranchBalance({
-        balance: bal,
-        checker: user,
-        rejectionReason: extRejectReason,
-      });
-      setExtRejectingId(null);
-      setExtRejectReason('');
-    } finally {
-      setExtActionBusyId(null);
-    }
+  const requestRejectExt = (bal: ExtensionBranchBalance) => {
+    setConfirmState({
+      title: 'Reject Extension Balance',
+      description: `Provide a clear reason to reject ${bal.branchCode} (${bal.branchName}) declared balance.`,
+      confirmLabel: 'Confirm Reject',
+      tone: 'danger',
+      details: [
+        { label: 'Extension Branch', value: `${bal.branchCode} — ${bal.branchName}` },
+        { label: 'Date', value: bal.date },
+        { label: 'Declared Total', value: formatLkr(bal.totalLkr) },
+      ],
+      inputLabel: 'Rejection Reason',
+      inputPlaceholder: 'State discrepancy or missing denomination details...',
+      inputRequired: true,
+      inputMinLength: 3,
+      action: async (reason) => {
+        setExtActionBusyId(bal.id);
+        try {
+          await rejectExtensionBranchBalance({
+            balance: bal,
+            checker: user,
+            rejectionReason: reason,
+          });
+        } finally {
+          setExtActionBusyId(null);
+        }
+      },
+    });
   };
 
   const renderExtBalanceStatus = (bal: ExtensionBranchBalance) => {
@@ -532,7 +500,11 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {isExtensionView ? 'Extension Closing / Physical Balance' : 'Vault Closing (Books + Cash Bags)'}
+            {isExtensionView
+              ? 'Extension Closing / Physical Balance'
+              : bagSummary.heldClosingLkr > 0
+              ? 'Vault Closing (Books + Cash Bags)'
+              : 'Vault Closing Balance'}
           </div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
             {formatLkr(totalVaultWithBagsLkr)}
@@ -545,142 +517,39 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
         </div>
       </div>
 
-      {/* Teller Cash Bags (Non-Denominated · Carried Over Daily Until Issued) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/40">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Briefcase className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              <span>Teller Cash Bags in Vault ({bagSummary.heldGroups.length})</span>
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Non-denominated teller cash bags sorted A–Z by teller number. Unissued bags carry over automatically to the next day; clicking Issue deducts the bag amount from the vault immediately.
-            </p>
-          </div>
-          <div className="text-left sm:text-right shrink-0">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Held Cash Bags Total</div>
-            <div className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
-              {formatLkr(bagSummary.heldClosingLkr)}
+      {/* Available Teller Cash Bags (Read-Only Dashboard View · Shown only when bags are currently held) */}
+      {bagSummary.heldGroups.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/40">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Briefcase className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <span>Available Teller Cash Bags in Vault ({bagSummary.heldGroups.length})</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Teller cash bags are lodged or issued from Record Movement. Unissued bags remain listed here A–Z and carry over automatically.
+              </p>
             </div>
-          </div>
-        </div>
-
-        {/* Summary Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-950/20 text-xs">
-          <div className="p-3">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Carried Over (Opening)</div>
-            <div className="mt-0.5 font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {formatLkr(bagSummary.openingCarriedOverLkr)}
-            </div>
-          </div>
-          <div className="p-3">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Lodged Today (+)</div>
-            <div className="mt-0.5 font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-              {formatLkr(bagSummary.lodgedTodayLkr)}
-            </div>
-          </div>
-          <div className="p-3">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Issued Today (-)</div>
-            <div className="mt-0.5 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
-              {formatLkr(bagSummary.issuedTodayLkr)}
-            </div>
-          </div>
-          <div className="p-3">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Vault (Books + Bags)</div>
-            <div className="mt-0.5 font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {formatLkr(totalVaultWithBagsLkr)}
-            </div>
-          </div>
-        </div>
-
-        {/* Quick Lodge Form (Teller Number + Value only) */}
-        {canOperateTellerBags && (
-          <form
-            onSubmit={handleLodgeBag}
-            className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 space-y-2.5"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Teller Number
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={bagTellerNo}
-                  onChange={(e) => setBagTellerNo(e.target.value)}
-                  placeholder="e.g. T-01"
-                  maxLength={32}
-                  className="w-full min-h-[38px] px-3 text-xs font-mono uppercase rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="text-left sm:text-right">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Held Cash Bags Total</div>
+                <div className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                  {formatLkr(bagSummary.heldClosingLkr)}
+                </div>
               </div>
-              <div className="sm:col-span-4">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Cash Bag Value (LKR)
-                </label>
-                <input
-                  type="number"
-                  required
-                  min="0.01"
-                  step="0.01"
-                  value={bagAmountInput}
-                  onChange={(e) => setBagAmountInput(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full min-h-[38px] px-3 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Note (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={bagRemarks}
-                  onChange={(e) => setBagRemarks(e.target.value)}
-                  placeholder="Seal / bag ref..."
-                  maxLength={300}
-                  className="w-full min-h-[38px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div className="sm:col-span-2">
+              {!isClosed && (
                 <button
-                  type="submit"
-                  disabled={savingBag}
-                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  type="button"
+                  onClick={() => onNavigate('movements')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{savingBag ? 'Adding...' : 'Add Bag'}</span>
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>Manage in Record Movement</span>
                 </button>
-              </div>
+              )}
             </div>
-
-            {existingDraftTellerGroup && Number.isFinite(parsedDraftBagAmount) && parsedDraftBagAmount > 0 && (
-              <div className="text-[11px] text-teal-800 dark:text-teal-300">
-                Teller <strong className="font-mono">{existingDraftTellerGroup.tellerNumber}</strong> currently holds{' '}
-                <strong className="font-mono">{formatLkr(existingDraftTellerGroup.totalAmountLkr)}</strong> (last lodge{' '}
-                <span className="font-mono">{existingDraftTellerGroup.lastLodgeDate}</span>). Adding{' '}
-                <strong className="font-mono">{formatLkr(parsedDraftBagAmount)}</strong> brings total held to{' '}
-                <strong className="font-mono">
-                  {formatLkr(existingDraftTellerGroup.totalAmountLkr + parsedDraftBagAmount)}
-                </strong>
-                .
-              </div>
-            )}
-
-            {bagError && (
-              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
-                {bagError}
-              </div>
-            )}
-          </form>
-        )}
-
-        {/* Teller-Wise (A-Z) Held Cash Bags Table */}
-        {bagSummary.heldGroups.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            No teller cash bags are currently held in the vault for {selectedDate}.
           </div>
-        ) : (
+
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -688,124 +557,54 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                   <th className="py-2.5 px-4">Teller Number (A–Z)</th>
                   <th className="py-2.5 px-3">Last Lodge Date</th>
                   <th className="py-2.5 px-3">Carry-Over / Today</th>
-                  <th className="py-2.5 px-3 text-right">Cash Bag Amount (LKR)</th>
-                  <th className="py-2.5 px-4 text-right">Vault Issue</th>
+                  <th className="py-2.5 px-4 text-right">Cash Bag Amount (LKR)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {bagSummary.heldGroups.map((group) => {
-                  const isBusy = bagBusyTellerKey === group.tellerKey;
-                  return (
-                    <tr key={group.tellerKey} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                      <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                        {group.tellerNumber}
-                      </td>
-                      <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                        {group.lastLodgeDate}
-                      </td>
-                      <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400">
-                        {group.carriedOverAmountLkr > 0 && group.lodgedTodayAmountLkr > 0 ? (
-                          <span>
-                            Carried {formatLkr(group.carriedOverAmountLkr, false)} + Today{' '}
-                            {formatLkr(group.lodgedTodayAmountLkr, false)}
-                          </span>
-                        ) : group.carriedOverAmountLkr > 0 ? (
-                          <span className="text-amber-700 dark:text-amber-400 font-medium">
-                            Carried Over
-                          </span>
-                        ) : (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                            Lodged Today
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                        {formatLkr(group.totalAmountLkr)}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {group.canDeleteSameDay && canOperateTellerBags && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleDeleteSameDayBag(group)}
-                              title="Remove same-day entry"
-                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 disabled:opacity-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={!canOperateTellerBags || isBusy}
-                            onClick={() => handleIssueTellerBag(group)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                            <span>{isBusy ? 'Issuing...' : 'Issue'}</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {bagSummary.heldGroups.map((group) => (
+                  <tr key={group.tellerKey} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      {group.tellerNumber}
+                    </td>
+                    <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      {group.lastLodgeDate}
+                    </td>
+                    <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400">
+                      {group.carriedOverAmountLkr > 0 && group.lodgedTodayAmountLkr > 0 ? (
+                        <span>
+                          Carried {formatLkr(group.carriedOverAmountLkr, false)} + Today{' '}
+                          {formatLkr(group.lodgedTodayAmountLkr, false)}
+                        </span>
+                      ) : group.carriedOverAmountLkr > 0 ? (
+                        <span className="text-amber-700 dark:text-amber-400 font-medium">
+                          Carried Over
+                        </span>
+                      ) : (
+                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                          Lodged Today
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatLkr(group.totalAmountLkr)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
               <tfoot>
                 <tr className="border-t border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950/40 font-mono tabular-nums font-bold">
                   <td colSpan={3} className="py-2.5 px-4 font-sans text-slate-900 dark:text-white">
-                    Total Held Teller Cash Bags ({bagSummary.heldGroups.length} Teller{bagSummary.heldGroups.length === 1 ? '' : 's'})
+                    Total Available Teller Cash Bags ({bagSummary.heldGroups.length} Teller{bagSummary.heldGroups.length === 1 ? '' : 's'})
                   </td>
-                  <td className="py-2.5 px-3 text-right text-teal-700 dark:text-teal-400 whitespace-nowrap">
+                  <td className="py-2.5 px-4 text-right text-teal-700 dark:text-teal-400 whitespace-nowrap">
                     {formatLkr(bagSummary.heldClosingLkr)}
                   </td>
-                  <td className="py-2.5 px-4" />
                 </tr>
               </tfoot>
             </table>
           </div>
-        )}
-
-        {/* Issued Today Log (automatically deducted from vault on selectedDate) */}
-        {bagSummary.issuedTodayGroups.length > 0 && (
-          <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/20 px-4 py-3 space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-              <span>Issued Out From Vault Today ({selectedDate})</span>
-              <span className="font-mono text-amber-700 dark:text-amber-400">
-                Total Out: {formatLkr(bagSummary.issuedTodayLkr)}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {bagSummary.issuedTodayGroups.map((group) => {
-                const lastBag = group.bags[group.bags.length - 1];
-                return (
-                  <div
-                    key={group.tellerKey}
-                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono font-bold text-slate-900 dark:text-white truncate">
-                        {group.tellerNumber}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Last Lodge: <span className="font-mono">{group.lastLodgeDate}</span>
-                        {lastBag?.issuedByName ? ` · Out by ${lastBag.issuedByName}` : ''}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono font-bold text-amber-700 dark:text-amber-400">
-                        -{formatLkr(group.totalAmountLkr)}
-                      </div>
-                      <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        Issued Out
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Direct Extension Branch Balance Authorization Status Card (when switched into an extension branch) */}
       {isExtensionView && activeBranch && (
@@ -882,96 +681,61 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                 ((ownExtBalance.status === 'PENDING' && canRecommendExt) ||
                   (ownExtBalance.status === 'RECOMMENDED' && canApproveExt)) && (
                   <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                    {extRejectingId === ownExtBalance.id ? (
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                        <input
-                          type="text"
-                          value={extRejectReason}
-                          onChange={(e) => setExtRejectReason(e.target.value)}
-                          placeholder="Reason for rejecting extension balance..."
-                          className="flex-1 min-h-[36px] px-3 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900"
-                        />
-                        <div className="flex items-center gap-2 justify-end">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500">
+                        {!actorIsSuperAdmin &&
+                        ((ownExtBalance.status === 'PENDING' && ownExtBalance.submittedByUid === user.uid) ||
+                          (ownExtBalance.status === 'RECOMMENDED' &&
+                            (ownExtBalance.submittedByUid === user.uid || ownExtBalance.supervisorUid === user.uid)))
+                          ? 'Dual Control Lock: Another custodian must authorize.'
+                          : 'Ready for your authorization action.'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={
+                            extActionBusyId === ownExtBalance.id ||
+                            (!actorIsSuperAdmin &&
+                              ((ownExtBalance.status === 'PENDING' && ownExtBalance.submittedByUid === user.uid) ||
+                                (ownExtBalance.status === 'RECOMMENDED' &&
+                                  (ownExtBalance.submittedByUid === user.uid ||
+                                    ownExtBalance.supervisorUid === user.uid))))
+                          }
+                          onClick={() => requestRejectExt(ownExtBalance)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          Reject
+                        </button>
+                        {ownExtBalance.status === 'PENDING' && canRecommendExt && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setExtRejectingId(null);
-                              setExtRejectReason('');
-                            }}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700 cursor-pointer"
+                            disabled={
+                              extActionBusyId === ownExtBalance.id ||
+                              (!actorIsSuperAdmin && ownExtBalance.submittedByUid === user.uid)
+                            }
+                            onClick={() => requestRecommendExt(ownExtBalance)}
+                            className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                           >
-                            Cancel
+                            {extActionBusyId === ownExtBalance.id ? 'Saving...' : 'Recommend'}
                           </button>
-                          <button
-                            type="button"
-                            disabled={extActionBusyId === ownExtBalance.id || extRejectReason.trim().length < 3}
-                            onClick={() => handleRejectExtConfirm(ownExtBalance)}
-                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Confirm Reject
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-500">
-                          {!actorIsSuperAdmin &&
-                          ((ownExtBalance.status === 'PENDING' && ownExtBalance.submittedByUid === user.uid) ||
-                            (ownExtBalance.status === 'RECOMMENDED' &&
-                              (ownExtBalance.submittedByUid === user.uid || ownExtBalance.supervisorUid === user.uid)))
-                            ? 'Dual Control Lock: Another custodian must authorize.'
-                            : 'Ready for your authorization action.'}
-                        </span>
-                        <div className="flex items-center gap-2">
+                        )}
+                        {ownExtBalance.status === 'RECOMMENDED' && canApproveExt && (
                           <button
                             type="button"
                             disabled={
                               extActionBusyId === ownExtBalance.id ||
                               (!actorIsSuperAdmin &&
-                                ((ownExtBalance.status === 'PENDING' && ownExtBalance.submittedByUid === user.uid) ||
-                                  (ownExtBalance.status === 'RECOMMENDED' &&
-                                    (ownExtBalance.submittedByUid === user.uid ||
-                                      ownExtBalance.supervisorUid === user.uid))))
+                                (ownExtBalance.submittedByUid === user.uid ||
+                                  ownExtBalance.supervisorUid === user.uid))
                             }
-                            onClick={() => {
-                              setExtRejectingId(ownExtBalance.id);
-                              setExtRejectReason('');
-                            }}
-                            className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                            onClick={() => requestApproveExt(ownExtBalance)}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                           >
-                            Reject
+                            {extActionBusyId === ownExtBalance.id ? 'Authorizing...' : 'Authorize Balance'}
                           </button>
-                          {ownExtBalance.status === 'PENDING' && canRecommendExt && (
-                            <button
-                              type="button"
-                              disabled={
-                                extActionBusyId === ownExtBalance.id ||
-                                (!actorIsSuperAdmin && ownExtBalance.submittedByUid === user.uid)
-                              }
-                              onClick={() => handleRecommendExt(ownExtBalance)}
-                              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              {extActionBusyId === ownExtBalance.id ? 'Saving...' : 'Recommend'}
-                            </button>
-                          )}
-                          {ownExtBalance.status === 'RECOMMENDED' && canApproveExt && (
-                            <button
-                              type="button"
-                              disabled={
-                                extActionBusyId === ownExtBalance.id ||
-                                (!actorIsSuperAdmin &&
-                                  (ownExtBalance.submittedByUid === user.uid ||
-                                    ownExtBalance.supervisorUid === user.uid))
-                              }
-                              onClick={() => handleApproveExt(ownExtBalance)}
-                              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              {extActionBusyId === ownExtBalance.id ? 'Authorizing...' : 'Authorize Balance'}
-                            </button>
-                          )}
-                        </div>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </div>
                 )}
             </div>
@@ -1149,80 +913,45 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
                     extBal &&
                     ((isAwaitingSup && canRecommendExt) || (isAwaitingMgr && canApproveExt)) && (
                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                        {extRejectingId === extBal.id ? (
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                            <input
-                              type="text"
-                              value={extRejectReason}
-                              onChange={(e) => setExtRejectReason(e.target.value)}
-                              placeholder="Enter rejection reason..."
-                              className="flex-1 min-h-[36px] px-3 text-xs rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900"
-                            />
-                            <div className="flex items-center gap-2 justify-end">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setExtRejectingId(null);
-                                  setExtRejectReason('');
-                                }}
-                                className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700 cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                disabled={extActionBusyId === extBal.id || extRejectReason.trim().length < 3}
-                                onClick={() => handleRejectExtConfirm(extBal)}
-                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                Confirm Reject
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] text-slate-500">
-                              {dualBlocked
-                                ? 'Dual Control Lock: Another custodian must review.'
-                                : isAwaitingSup
-                                ? 'Added to authorize — awaiting Supervisor recommendation.'
-                                : 'Recommended — awaiting Manager final authorization.'}
-                            </span>
-                            <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">
+                            {dualBlocked
+                              ? 'Dual Control Lock: Another custodian must review.'
+                              : isAwaitingSup
+                              ? 'Added to authorize — awaiting Supervisor recommendation.'
+                              : 'Recommended — awaiting Manager final authorization.'}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={extActionBusyId === extBal.id || Boolean(dualBlocked)}
+                              onClick={() => requestRejectExt(extBal)}
+                              className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              Reject
+                            </button>
+                            {isAwaitingSup && canRecommendExt && (
                               <button
                                 type="button"
                                 disabled={extActionBusyId === extBal.id || Boolean(dualBlocked)}
-                                onClick={() => {
-                                  setExtRejectingId(extBal.id);
-                                  setExtRejectReason('');
-                                }}
-                                className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                                onClick={() => requestRecommendExt(extBal)}
+                                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                               >
-                                Reject
+                                {extActionBusyId === extBal.id ? 'Saving...' : 'Recommend'}
                               </button>
-                              {isAwaitingSup && canRecommendExt && (
-                                <button
-                                  type="button"
-                                  disabled={extActionBusyId === extBal.id || Boolean(dualBlocked)}
-                                  onClick={() => handleRecommendExt(extBal)}
-                                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                                >
-                                  {extActionBusyId === extBal.id ? 'Saving...' : 'Recommend'}
-                                </button>
-                              )}
-                              {isAwaitingMgr && canApproveExt && (
-                                <button
-                                  type="button"
-                                  disabled={extActionBusyId === extBal.id || Boolean(dualBlocked)}
-                                  onClick={() => handleApproveExt(extBal)}
-                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                                >
-                                  {extActionBusyId === extBal.id ? 'Authorizing...' : 'Authorize Balance'}
-                                </button>
-                              )}
-                            </div>
+                            )}
+                            {isAwaitingMgr && canApproveExt && (
+                              <button
+                                type="button"
+                                disabled={extActionBusyId === extBal.id || Boolean(dualBlocked)}
+                                onClick={() => requestApproveExt(extBal)}
+                                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                {extActionBusyId === extBal.id ? 'Authorizing...' : 'Authorize Balance'}
+                              </button>
+                            )}
                           </div>
-                        )}
+                        </div>
                       </div>
                     )}
                 </div>
@@ -1536,8 +1265,22 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               <button
                 type="button"
                 disabled={savingOpening || hasInvalidOpeningValues}
-                onClick={handleSaveOpening}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                onClick={() => {
+                  const totalLkr = calculateFourBooksTotalLkr(openingDraft);
+                  setConfirmState({
+                    title: 'Save Opening Vault Stock',
+                    description: `Save baseline opening stock for branch ${branchCode} on ${selectedDate}?`,
+                    confirmLabel: 'Confirm Save Stock',
+                    tone: 'primary',
+                    details: [
+                      { label: 'Branch', value: `${branchCode} — ${branchName}` },
+                      { label: 'Effective Date', value: selectedDate },
+                      { label: 'Opening Total', value: formatLkr(totalLkr) },
+                    ],
+                    action: handleSaveOpening,
+                  });
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>{savingOpening ? 'Saving...' : 'Save Opening Stock'}</span>
@@ -1634,8 +1377,27 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
               <button
                 type="button"
                 disabled={savingExtBalance || hasInvalidExtValues}
-                onClick={handleSaveExtBalance}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                onClick={() => {
+                  const parentCode =
+                    extModalBranch.parentBranchCode ||
+                    (isExtensionView ? activeBranch?.parentBranchCode : branchCode) ||
+                    '';
+                  const totalLkr = calculateFourBooksTotalLkr(extDraft);
+                  setConfirmState({
+                    title: 'Submit Extension Balance for Authorization',
+                    description: `Submit extension branch ${extModalBranch.branchCode} cash balance for Supervisor recommendation and Main Branch Manager approval?`,
+                    confirmLabel: 'Confirm Submit',
+                    tone: 'indigo',
+                    details: [
+                      { label: 'Extension Branch', value: `${extModalBranch.branchCode} — ${extModalBranch.name}` },
+                      { label: 'Parent Main Branch', value: parentCode || 'N/A' },
+                      { label: 'Date', value: selectedDate },
+                      { label: 'Submitted Total', value: formatLkr(totalLkr) },
+                    ],
+                    action: handleSaveExtBalance,
+                  });
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{savingExtBalance ? 'Submitting...' : 'Submit for Authorization'}</span>
@@ -1644,6 +1406,33 @@ export const CashPositionOverview: React.FC<CashPositionOverviewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel}
+        tone={confirmState?.tone}
+        details={confirmState?.details}
+        inputLabel={confirmState?.inputLabel}
+        inputPlaceholder={confirmState?.inputPlaceholder}
+        inputRequired={confirmState?.inputRequired}
+        inputMinLength={confirmState?.inputMinLength}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={async (val) => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action(val);
+            setConfirmState(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+      />
     </div>
   );
 };

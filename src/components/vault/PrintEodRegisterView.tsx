@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   Lock,
   Printer,
 } from 'lucide-react';
@@ -25,6 +24,7 @@ import {
   getMovementBookShortLabel,
 } from '../../utils/vaultMath';
 import { finalizeAndLockEodRegister } from '../../services/vaultService';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface PrintEodRegisterViewProps {
   user: VaultUserProfile;
@@ -45,6 +45,7 @@ interface PrintEodRegisterViewProps {
   movements: VaultMovement[];
   dailyBalance: DailyBalanceRecord | null;
   pendingCount: number;
+  unapprovedExtCount?: number;
   onBack: () => void;
 }
 
@@ -67,13 +68,14 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   movements,
   dailyBalance,
   pendingCount,
+  unapprovedExtCount = 0,
   onBack,
 }) => {
   const [orientation, setOrientation] = useState<'landscape' | 'portrait'>('landscape');
   const [showZeroDenoms, setShowZeroDenoms] = useState(true);
   const [includeMovements, setIncludeMovements] = useState(true);
-  const [showLockConfirm, setShowLockConfirm] = useState(false);
-  const [eodRemarks, setEodRemarks] = useState('');
+  const [lockConfirmOpen, setLockConfirmOpen] = useState(false);
+  const [printConfirmOpen, setPrintConfirmOpen] = useState(false);
   const [locking, setLocking] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
 
@@ -119,6 +121,11 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
     [movements]
   );
 
+  const hasNegativeClosing = useMemo(
+    () => reconciliations.some((book) => book.rows.some((r) => r.expectedCount < 0)),
+    [reconciliations]
+  );
+
   const isClosed = dailyBalance?.status === 'CLOSED';
   const canLockEod =
     !isClosed && (user.role === 'MANAGER' || user.role === 'SUPER_ADMIN');
@@ -126,12 +133,14 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
     dailyBalance?.verificationHash ||
     `EOD-${branchCode}-${selectedDate.replace(/-/g, '')}`;
 
-  const handlePrint = () => {
-    window.print();
+  const handleConfirmPrint = () => {
+    setPrintConfirmOpen(false);
+    setTimeout(() => {
+      window.print();
+    }, 80);
   };
 
-  const handleConfirmLockEod = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleConfirmLockEod = async (remarksInput: string) => {
     setLockError(null);
     setLocking(true);
     try {
@@ -143,12 +152,12 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
         approvedLodgedBooks,
         expectedClosingBooks,
         pendingCount,
-        remarks: eodRemarks,
+        remarks: remarksInput,
       });
-      setShowLockConfirm(false);
-      setEodRemarks('');
+      setLockConfirmOpen(false);
     } catch (err) {
       setLockError(err instanceof Error ? err.message : 'Failed to lock EOD register.');
+      setLockConfirmOpen(false);
     } finally {
       setLocking(false);
     }
@@ -233,14 +242,16 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
             {canLockEod && (
               <button
                 type="button"
-                disabled={pendingCount > 0}
+                disabled={pendingCount > 0 || hasNegativeClosing}
                 onClick={() => {
                   setLockError(null);
-                  setShowLockConfirm((prev) => !prev);
+                  setLockConfirmOpen(true);
                 }}
                 title={
                   pendingCount > 0
                     ? `Approve or reject ${pendingCount} queued movement(s) before locking EOD`
+                    : hasNegativeClosing
+                    ? 'Verify negative denomination closing counts before locking EOD'
                     : 'Lock today’s EOD register and carry forward closing balance'
                 }
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -252,7 +263,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
 
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={() => setPrintConfirmOpen(true)}
               className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -270,52 +281,28 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
           </div>
         )}
 
-        {showLockConfirm && canLockEod && (
-          <form
-            onSubmit={handleConfirmLockEod}
-            className="p-3.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="text-xs text-emerald-950 dark:text-emerald-200">
-                <strong>Finalize &amp; Lock EOD Register ({selectedDate})</strong> — Locks all
-                movements for this date and carries forward{' '}
-                <strong className="font-mono">{formatLkr(grandClosing)}</strong> as the next
-                day&apos;s Opening Balance.
-              </div>
-            </div>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <input
-                type="text"
-                value={eodRemarks}
-                onChange={(e) => setEodRemarks(e.target.value)}
-                placeholder="Optional EOD remarks or vault seal reference..."
-                maxLength={500}
-                className="flex-1 min-h-[38px] px-3 text-xs rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900"
-              />
-              <div className="flex items-center gap-2 justify-end">
-                <button
-                  type="button"
-                  onClick={() => setShowLockConfirm(false)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={locking || pendingCount > 0}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{locking ? 'Locking...' : 'Confirm & Lock EOD'}</span>
-                </button>
-              </div>
-            </div>
-            {lockError && (
-              <div className="text-xs text-rose-700 dark:text-rose-300 font-medium">
-                {lockError}
-              </div>
-            )}
-          </form>
+        {!isClosed && !isExtensionView && unapprovedExtCount > 0 && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>{unapprovedExtCount} extension branch balance(s)</strong> are awaiting recommendation or authorization and are excluded from the Consolidated Authorized Extensions total until approved.
+            </span>
+          </div>
+        )}
+
+        {!isClosed && hasNegativeClosing && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center gap-2 text-xs text-rose-800 dark:text-rose-200">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Negative Expected Denomination Detected:</strong> One or more denominations show a negative closing balance. Verify opening stock or issued movements before locking EOD.
+            </span>
+          </div>
+        )}
+
+        {lockError && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-medium">
+            {lockError}
+          </div>
         )}
       </div>
 
@@ -831,7 +818,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                           <span className="font-semibold">{m.category}</span> — {m.counterparty}
                         </td>
                         <td className="py-1.5 px-2 text-[9px] text-slate-600">
-                          Maker: {m.makerName}
+                          Teller: {m.makerName}
                           {m.supervisorName ? ` · Sup: ${m.supervisorName}` : ''}
                           {m.checkerName ? ` · Mgr: ${m.checkerName}` : ''}
                         </td>
@@ -911,6 +898,12 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
                     : '____________________'}
                 </span>
               </div>
+              {isClosed && dailyBalance?.verificationHash && (
+                <div>
+                  <strong>Vault Seal Hash:</strong>{' '}
+                  <span className="font-mono break-all">{dailyBalance.verificationHash}</span>
+                </div>
+              )}
             </div>
             <div className="pt-6 border-b border-slate-500" />
             <div className="flex justify-between text-[10px] text-slate-600">
@@ -920,6 +913,52 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={lockConfirmOpen}
+        title="Finalize & Lock EOD Register"
+        description={`Lock all vault movements for ${branchCode} on ${selectedDate} and carry forward closing balances to the next business day?`}
+        confirmLabel="Confirm & Lock EOD"
+        tone="emerald"
+        details={[
+          { label: 'Branch', value: `${branchCode} — ${branchName}` },
+          { label: 'Register Date', value: selectedDate },
+          { label: '4-Book Closing', value: formatLkr(grandClosing) },
+          ...(bagSummary.heldClosingLkr > 0
+            ? [
+                { label: 'Held Teller Cash Bags', value: formatLkr(bagSummary.heldClosingLkr) },
+                { label: 'Total Vault Cash', value: formatLkr(totalVaultWithBags) },
+              ]
+            : []),
+        ]}
+        inputLabel="EOD Remarks / Vault Seal Reference (Optional)"
+        inputPlaceholder="Optional EOD remarks or vault seal reference..."
+        inputRequired={false}
+        busy={locking}
+        onCancel={() => {
+          if (!locking) setLockConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmLockEod}
+      />
+
+      <ConfirmDialog
+        open={printConfirmOpen}
+        title="Print EOD Vault Register"
+        description="Open the browser print dialog for this Official EOD Vault Cash Register?"
+        confirmLabel="Print Register"
+        tone="primary"
+        details={[
+          { label: 'Branch', value: `${branchCode} — ${branchName}` },
+          { label: 'Register Date', value: selectedDate },
+          {
+            label: 'Page Orientation',
+            value: orientation === 'landscape' ? 'A4 Landscape' : 'A4 Portrait',
+          },
+          { label: 'Register Status', value: isClosed ? 'CLOSED & LOCKED' : 'LIVE POSITION (OPEN)' },
+        ]}
+        onCancel={() => setPrintConfirmOpen(false)}
+        onConfirm={handleConfirmPrint}
+      />
     </div>
   );
 };

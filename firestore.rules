@@ -110,14 +110,17 @@ service cloud.firestore {
 
     function isManagerForBranch(branchCode) {
       return isSuperAdmin() || (
-        canAccessBranch(branchCode) && myVaultRole() in ['MANAGER', 'CHECKER', 'manager', 'Manager', 'checker']
+        canAccessBranch(branchCode) && myVaultRole() in [
+          'MANAGER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
+          'manager', 'Manager', 'checker'
+        ]
       );
     }
 
     function isVaultOperatorForBranch(branchCode) {
       return isSuperAdmin() || (
         canAccessBranch(branchCode) && myVaultRole() in [
-          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'MAKER', 'CHECKER',
+          'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'MAKER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
           'user', 'supervisor', 'manager', 'admin', 'maker', 'checker', 'employee', 'staff'
         ]
       );
@@ -247,7 +250,8 @@ service cloud.firestore {
         && data.email is string && data.email.size() > 0 && data.email.size() <= 160
         && data.role in [
           'USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN',
-          'MAKER', 'CHECKER', 'super_admin', 'Super Admin', 'superadmin', 'SuperAdmin',
+          'MAKER', 'CHECKER', 'BRANCH_MANAGER', 'Branch Manager',
+          'super_admin', 'Super Admin', 'superadmin', 'SuperAdmin',
           'admin', 'Admin', 'supervisor', 'Supervisor', 'manager', 'Manager', 'checker', 'maker',
           'user', 'employee', 'staff'
         ]
@@ -486,11 +490,11 @@ service cloud.firestore {
         && (!('countedByUid' in data) || data.countedByUid == null || (data.countedByUid is string && data.countedByUid.size() <= 128))
         && (!('countedByName' in data) || data.countedByName == null || (data.countedByName is string && data.countedByName.size() <= 120))
         && (!('countedByEmployeeId' in data) || data.countedByEmployeeId == null || (data.countedByEmployeeId is string && data.countedByEmployeeId.size() <= 40))
-        && (!('countedAt' in data) || data.countedAt == null || data.countedAt is timestamp)
+        && (!('countedAt' in data) || isValidTimestampOrStrOrInt(data.countedAt))
         && (!('supervisorUid' in data) || data.supervisorUid == null || (data.supervisorUid is string && data.supervisorUid.size() <= 128))
         && (!('supervisorName' in data) || data.supervisorName == null || (data.supervisorName is string && data.supervisorName.size() <= 120))
         && (!('supervisorEmployeeId' in data) || data.supervisorEmployeeId == null || (data.supervisorEmployeeId is string && data.supervisorEmployeeId.size() <= 40))
-        && (!('recommendedAt' in data) || data.recommendedAt == null || data.recommendedAt is timestamp)
+        && (!('recommendedAt' in data) || isValidTimestampOrStrOrInt(data.recommendedAt))
         && (!('checkerUid' in data) || data.checkerUid == null || (data.checkerUid is string && data.checkerUid.size() <= 128))
         && (!('checkerName' in data) || data.checkerName == null || (data.checkerName is string && data.checkerName.size() <= 120))
         && (!('checkerEmployeeId' in data) || data.checkerEmployeeId == null || (data.checkerEmployeeId is string && data.checkerEmployeeId.size() <= 40))
@@ -1001,7 +1005,14 @@ service cloud.firestore {
     match /daily_balances/{balanceId} {
       allow get: if isValidId(balanceId) && (
         isVaultAdmin() ||
-        (resource != null && canAccessBranch(existing().branchCode)) ||
+        (resource != null && (
+          canAccessBranch(existing().get('branchCode', '')) ||
+          (
+            balanceId.size() > 11 &&
+            balanceId[balanceId.size() - 11 : balanceId.size() - 10] == '_' &&
+            canAccessBranch(balanceId[0 : balanceId.size() - 11])
+          )
+        )) ||
         (
           resource == null &&
           isActiveUser() &&

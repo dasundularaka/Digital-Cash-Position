@@ -42,6 +42,7 @@ import {
   rejectExtensionBranchBalance,
   rejectVaultMovement,
 } from '../../services/vaultService';
+import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 
 interface ApprovalQueueViewProps {
   user: VaultUserProfile;
@@ -105,6 +106,15 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
   const [modalRejectOpen, setModalRejectOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    tone: ConfirmDialogTone;
+    details?: ConfirmDialogDetail[];
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const actorIsSuperAdmin = isActorSuperAdmin(user);
   const canRecommendRole = user.role === 'SUPERVISOR' || user.role === 'SUPER_ADMIN';
@@ -224,7 +234,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Extension authorization failed.');
     } finally {
-      setBusyId(b.id);
+      setBusyId(null);
     }
   };
 
@@ -247,6 +257,72 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const requestRecommendMovement = (m: VaultMovement) => {
+    setConfirmState({
+      title: 'Recommend Vault Movement',
+      description: `Recommend movement ${m.referenceNo} (${m.direction}) for Manager approval?`,
+      confirmLabel: 'Confirm Recommend',
+      tone: 'indigo',
+      details: [
+        { label: 'Reference No', value: m.referenceNo },
+        { label: 'Direction & Category', value: `${m.direction} · ${m.category}` },
+        { label: 'Teller Number', value: m.counterparty },
+        { label: 'Submitted By', value: m.makerName },
+        { label: 'Total Amount', value: formatLkr(m.totalAmount) },
+      ],
+      action: () => handleRecommend(m),
+    });
+  };
+
+  const requestApproveMovement = (m: VaultMovement) => {
+    setConfirmState({
+      title: 'Approve Vault Movement',
+      description: `Finalize and post movement ${m.referenceNo} (${m.direction}) into today's vault position?`,
+      confirmLabel: 'Confirm Approve',
+      tone: 'emerald',
+      details: [
+        { label: 'Reference No', value: m.referenceNo },
+        { label: 'Direction & Category', value: `${m.direction} · ${m.category}` },
+        { label: 'Teller Number', value: m.counterparty },
+        ...(m.supervisorName ? [{ label: 'Recommended By', value: m.supervisorName }] : []),
+        { label: 'Total Amount', value: formatLkr(m.totalAmount) },
+      ],
+      action: () => handleApprove(m),
+    });
+  };
+
+  const requestRecommendExt = (b: ExtensionBranchBalance) => {
+    setConfirmState({
+      title: 'Recommend Extension Balance',
+      description: `Recommend extension branch ${b.branchCode} (${b.branchName}) balance for Manager authorization?`,
+      confirmLabel: 'Confirm Recommend',
+      tone: 'indigo',
+      details: [
+        { label: 'Extension Branch', value: `${b.branchCode} — ${b.branchName}` },
+        { label: 'Main Branch', value: b.parentBranchCode },
+        { label: 'Chief Teller', value: b.submittedByName },
+        { label: 'Declared Total', value: formatLkr(b.totalLkr) },
+      ],
+      action: () => handleRecommendExt(b),
+    });
+  };
+
+  const requestApproveExt = (b: ExtensionBranchBalance) => {
+    setConfirmState({
+      title: 'Approve Extension Balance',
+      description: `Authorize and include extension branch ${b.branchCode} (${b.branchName}) balance in Main Branch consolidation?`,
+      confirmLabel: 'Confirm Approve',
+      tone: 'emerald',
+      details: [
+        { label: 'Extension Branch', value: `${b.branchCode} — ${b.branchName}` },
+        { label: 'Main Branch', value: b.parentBranchCode },
+        ...(b.supervisorName ? [{ label: 'Recommended By', value: b.supervisorName }] : []),
+        { label: 'Authorized Total', value: formatLkr(b.totalLkr) },
+      ],
+      action: () => handleApproveExt(b),
+    });
   };
 
   const activeModalMeta = useMemo(() => {
@@ -590,7 +666,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           <button
                             type="button"
                             disabled={!canAct || busyId === b.id}
-                            onClick={() => handleRecommendExt(b)}
+                            onClick={() => requestRecommendExt(b)}
                             className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
@@ -602,7 +678,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           <button
                             type="button"
                             disabled={!canAct || busyId === b.id}
-                            onClick={() => handleApproveExt(b)}
+                            onClick={() => requestApproveExt(b)}
                             className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -878,7 +954,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           <button
                             type="button"
                             disabled={!canAct || busyId === m.id}
-                            onClick={() => handleRecommend(m)}
+                            onClick={() => requestRecommendMovement(m)}
                             className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
@@ -890,7 +966,7 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           <button
                             type="button"
                             disabled={!canAct || busyId === m.id}
-                            onClick={() => handleApprove(m)}
+                            onClick={() => requestApproveMovement(m)}
                             className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1338,9 +1414,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           }
                           onClick={() => {
                             if (activeModalMeta.kind === 'MOVEMENT') {
-                              handleRecommend(activeModalMeta.m);
+                              requestRecommendMovement(activeModalMeta.m);
                             } else {
-                              handleRecommendExt(activeModalMeta.b);
+                              requestRecommendExt(activeModalMeta.b);
                             }
                           }}
                           className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -1379,9 +1455,9 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
                           }
                           onClick={() => {
                             if (activeModalMeta.kind === 'MOVEMENT') {
-                              handleApprove(activeModalMeta.m);
+                              requestApproveMovement(activeModalMeta.m);
                             } else {
-                              handleApproveExt(activeModalMeta.b);
+                              requestApproveExt(activeModalMeta.b);
                             }
                           }}
                           className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -1398,6 +1474,29 @@ export const ApprovalQueueView: React.FC<ApprovalQueueViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel}
+        tone={confirmState?.tone}
+        details={confirmState?.details}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action();
+            setConfirmState(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+      />
     </div>
   );
 };

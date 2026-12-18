@@ -167,7 +167,15 @@ export function mapRawUserToVaultProfile(
     role = 'SUPER_ADMIN';
   } else if (rawRole === 'ADMIN' || rawRoleLower === 'admin') {
     role = 'ADMIN';
-  } else if (rawRole === 'MANAGER' || rawRoleLower === 'manager' || rawRole === 'CHECKER' || rawRoleLower === 'checker') {
+  } else if (
+    rawRole === 'MANAGER' ||
+    rawRoleLower === 'manager' ||
+    rawRole === 'BRANCH_MANAGER' ||
+    rawRoleLower === 'branch_manager' ||
+    rawRoleLower === 'branch manager' ||
+    rawRole === 'CHECKER' ||
+    rawRoleLower === 'checker'
+  ) {
     role = 'MANAGER';
   } else if (rawRole === 'SUPERVISOR' || rawRoleLower === 'supervisor') {
     role = 'SUPERVISOR';
@@ -1159,7 +1167,14 @@ export async function finalizeAndLockEodRegister(params: {
       if (!existingData.id) mutableFields.id = balanceId;
       if (!existingData.branchCode) mutableFields.branchCode = cleanBranchCode;
       if (!existingData.date) mutableFields.date = date;
-      if (!existingData.createdAt) mutableFields.createdAt = serverTimestamp();
+      const existingCreated = existingData.createdAt;
+      const hasValidCreatedAt =
+        typeof existingCreated === 'string' ||
+        typeof existingCreated === 'number' ||
+        (existingCreated && typeof existingCreated === 'object' && typeof existingCreated.seconds === 'number');
+      if (!hasValidCreatedAt) {
+        mutableFields.createdAt = serverTimestamp();
+      }
       await updateDoc(docRef, mutableFields);
     } else {
       await setDoc(docRef, {
@@ -1195,7 +1210,12 @@ export async function finalizeAndLockEodRegister(params: {
       'EOD Register Locked'
     );
   } catch (error) {
-    const msg = formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register');
+    const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
+    const isPermErr = rawMsg.includes('permission-denied') || rawMsg.includes('insufficient permissions');
+    const diagSuffix = isPermErr
+      ? ` [Role: ${checker.actualRole || checker.role}, Branch: ${checker.branchCode || 'NONE'}, Target: ${balanceId}]`
+      : '';
+    const msg = `${formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register')}${diagSuffix}`;
     showIslandError(msg, 'EOD Lock Rejected');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1790,6 +1810,41 @@ export async function saveVaultBranch(params: {
     console.error(`Firestore Error on ${path}:`, error);
     throw new Error(msg);
   }
+}
+
+export async function syncMissingBranchLinks(branches: VaultBranch[]): Promise<void> {
+  const extensions = branches.filter(
+    (b) => b.isExtension && b.parentBranchCode && b.branchCode
+  );
+  if (extensions.length === 0) return;
+  const nowIso = new Date().toISOString();
+  await Promise.all(
+    extensions.map(async (ext) => {
+      const code = normalizeBranchCode(ext.branchCode).slice(0, 24);
+      const parent = normalizeBranchCode(ext.parentBranchCode).slice(0, 24);
+      if (!code || !parent || code === parent) return;
+      try {
+        const linkRef = doc(db, 'branch_links', code);
+        const snap = await getDoc(linkRef);
+        const existing = snap.exists() ? (snap.data() as Record<string, any>) : null;
+        if (
+          !existing ||
+          existing.parentBranchCode !== parent ||
+          existing.active !== (ext.active !== false)
+        ) {
+          await setDoc(linkRef, {
+            branchCode: code,
+            branchName: ext.name.trim().slice(0, 120),
+            parentBranchCode: parent,
+            active: ext.active !== false,
+            updatedAt: nowIso,
+          });
+        }
+      } catch {
+        // Non-admin callers may not write branch_links; fail silently
+      }
+    })
+  );
 }
 
 export async function adminCreateVaultUser(params: {

@@ -40,6 +40,7 @@ import {
   subscribeToOpeningBalance,
   subscribeToTellerCashBags,
   subscribeToTransactionCategories,
+  syncMissingBranchLinks,
 } from '../../services/vaultService';
 import {
   aggregateApprovedMovementsByBook,
@@ -58,6 +59,7 @@ import { ApprovalQueueView } from './ApprovalQueueView';
 import { PrintEodRegisterView } from './PrintEodRegisterView';
 import { AuditTrailView } from './AuditTrailView';
 import { AdminDirectoryView } from './AdminDirectoryView';
+import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 
 type VaultTab =
   | 'overview'
@@ -117,6 +119,16 @@ export const VaultShell: React.FC = () => {
   const [openingSourceLabel, setOpeningSourceLabel] = useState<string>('Loading opening balance...');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [openingNonce, setOpeningNonce] = useState(0);
+  const syncedBranchLinkSigRef = useRef<string>('');
+  const [shellConfirm, setShellConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    tone: ConfirmDialogTone;
+    details?: ConfirmDialogDetail[];
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [shellConfirmBusy, setShellConfirmBusy] = useState(false);
 
   const hasMultiBranchAccess = isSuperAdmin || isAdmin;
 
@@ -260,6 +272,18 @@ export const VaultShell: React.FC = () => {
     );
     return () => unsub();
   }, []);
+
+  // Ensure branch_links/{extCode} mirrors active extension branches for Main Branch Manager security rules
+  useEffect(() => {
+    if (!isAdmin || !branchesLoaded || branches.length === 0) return;
+    const sig = branches
+      .filter((b) => b.isExtension && b.parentBranchCode)
+      .map((b) => `${b.branchCode}:${b.parentBranchCode}:${b.active !== false}`)
+      .join('|');
+    if (!sig || syncedBranchLinkSigRef.current === sig) return;
+    syncedBranchLinkSigRef.current = sig;
+    void syncMissingBranchLinks(branches);
+  }, [isAdmin, branchesLoaded, branches]);
 
   // Subscribe to Super Admin managed transaction categories & auto-loaded remarks
   useEffect(() => {
@@ -539,7 +563,20 @@ export const VaultShell: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => logout()}
+          onClick={() => {
+            setShellConfirm({
+              title: 'Confirm Sign Out',
+              description: 'Sign out of Digital Cash Position and end your current session?',
+              confirmLabel: 'Sign Out',
+              tone: 'danger',
+              details: [
+                { label: 'Signed-In Staff', value: userProfile.fullName },
+                { label: 'Active Role', value: getRoleLabel(effectiveRole || userProfile.role) },
+                { label: 'Branch', value: activeBranchCode || 'NONE' },
+              ],
+              action: () => logout(),
+            });
+          }}
           className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer whitespace-nowrap"
         >
           <LogOut className="w-4 h-4" />
@@ -682,8 +719,22 @@ export const VaultShell: React.FC = () => {
                               key={r}
                               type="button"
                               onClick={() => {
-                                setViewAsRole(r);
+                                if ((effectiveRole || 'SUPER_ADMIN') === r) {
+                                  setViewAsOpen(false);
+                                  return;
+                                }
                                 setViewAsOpen(false);
+                                setShellConfirm({
+                                  title: 'Switch Workspace Role View',
+                                  description: `Switch active UI permissions to ${getRoleLabel(r)}? Your database role remains Super Admin and all actions are audit-logged.`,
+                                  confirmLabel: `Switch to ${getRoleLabel(r)}`,
+                                  tone: 'indigo',
+                                  details: [
+                                    { label: 'Current View', value: getRoleLabel(effectiveRole || 'SUPER_ADMIN') },
+                                    { label: 'Target View', value: getRoleLabel(r) },
+                                  ],
+                                  action: () => setViewAsRole(r),
+                                });
                               }}
                               className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between gap-3 transition cursor-pointer ${
                                 isSelected
@@ -721,8 +772,18 @@ export const VaultShell: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              setViewAsRole('SUPER_ADMIN');
                               setViewAsOpen(false);
+                              setShellConfirm({
+                                title: 'Reset to Super Admin View',
+                                description: 'Exit View-As mode and restore full Super Admin workspace permissions?',
+                                confirmLabel: 'Reset to Super Admin',
+                                tone: 'indigo',
+                                details: [
+                                  { label: 'Current View', value: getRoleLabel(viewAsRole) },
+                                  { label: 'Restored Role', value: 'Super Admin' },
+                                ],
+                                action: () => setViewAsRole('SUPER_ADMIN'),
+                              });
                             }}
                             className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                           >
@@ -779,7 +840,19 @@ export const VaultShell: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setViewAsRole('SUPER_ADMIN')}
+                onClick={() => {
+                  setShellConfirm({
+                    title: 'Exit View-As Mode',
+                    description: `Exit ${getRoleLabel(viewAsRole)} view and restore full Super Admin permissions?`,
+                    confirmLabel: 'Exit View-As',
+                    tone: 'indigo',
+                    details: [
+                      { label: 'Current View', value: getRoleLabel(viewAsRole) },
+                      { label: 'Restored Role', value: 'Super Admin' },
+                    ],
+                    action: () => setViewAsRole('SUPER_ADMIN'),
+                  });
+                }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -847,9 +920,12 @@ export const VaultShell: React.FC = () => {
               {activeTab === 'movements' && (
                 <RecordMovementView
                   user={effectiveActor}
+                  branchCode={activeBranchCode}
+                  branchName={activeBranchName}
                   selectedDate={selectedDate}
                   isDayClosed={isDayClosed}
                   categories={transactionCategories}
+                  tellerCashBags={tellerCashBags}
                   onSubmitted={() => setActiveTab('overview')}
                 />
               )}
@@ -884,6 +960,7 @@ export const VaultShell: React.FC = () => {
                   movements={movements}
                   dailyBalance={dailyBalance}
                   pendingCount={unapprovedMovementCount}
+                  unapprovedExtCount={unapprovedExtCount}
                   onBack={() => setActiveTab('overview')}
                 />
               )}
@@ -907,6 +984,29 @@ export const VaultShell: React.FC = () => {
           )}
         </main>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(shellConfirm)}
+        title={shellConfirm?.title || ''}
+        description={shellConfirm?.description || ''}
+        confirmLabel={shellConfirm?.confirmLabel}
+        tone={shellConfirm?.tone}
+        details={shellConfirm?.details}
+        busy={shellConfirmBusy}
+        onCancel={() => {
+          if (!shellConfirmBusy) setShellConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!shellConfirm) return;
+          setShellConfirmBusy(true);
+          try {
+            await shellConfirm.action();
+            setShellConfirm(null);
+          } finally {
+            setShellConfirmBusy(false);
+          }
+        }}
+      />
     </div>
   );
 };

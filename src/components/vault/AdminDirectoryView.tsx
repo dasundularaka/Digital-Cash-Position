@@ -34,6 +34,7 @@ import {
   SYSTEM_OWNER_EMAIL,
 } from '../../services/vaultService';
 import { DEFAULT_TRANSACTION_CATEGORIES, getRoleLabel } from '../../utils/vaultMath';
+import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 
 interface AdminDirectoryViewProps {
   actor: VaultUserProfile;
@@ -111,9 +112,17 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
   const [catActive, setCatActive] = useState(true);
   const [savingCategory, setSavingCategory] = useState(false);
   const [catFormError, setCatFormError] = useState<string | null>(null);
-  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
   const [busyCategoryId, setBusyCategoryId] = useState<string | null>(null);
   const [seedingCategories, setSeedingCategories] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    tone: ConfirmDialogTone;
+    details?: ConfirmDialogDetail[];
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   useEffect(() => {
     const unsub = subscribeToVaultUsers(branches, setUsers, setErrorMsg);
@@ -142,92 +151,143 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
     setNewRole('USER');
   };
 
-  const handleCreateUser = async (e: React.FormEvent) => {
+  const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     if (!newBranchCode) {
       setErrorMsg('Please create at least one bank branch before provisioning staff.');
       return;
     }
-    setCreatingUser(true);
-    try {
-      const selectedBranch = branches.find((b) => b.branchCode === newBranchCode);
-      const trimmedUid = existingUid.trim();
-      const linkMode: 'auto' | 'existing_uid' | 'pre_provision' =
-        addMode === 'password'
-          ? 'auto'
-          : trimmedUid
-          ? 'existing_uid'
-          : 'pre_provision';
+    const selectedBranch = branches.find((b) => b.branchCode === newBranchCode);
+    const trimmedUid = existingUid.trim();
+    const linkMode: 'auto' | 'existing_uid' | 'pre_provision' =
+      addMode === 'password'
+        ? 'auto'
+        : trimmedUid
+        ? 'existing_uid'
+        : 'pre_provision';
 
-      await adminCreateVaultUser({
-        actor,
-        email: newEmail,
-        password: addMode === 'password' ? newPassword : undefined,
-        fullName: newFullName,
-        employeeId: newEmployeeId,
-        branchCode: newBranchCode,
-        branchName: selectedBranch?.name || newBranchCode,
-        role: newRole,
-        linkMode,
-        existingUid: trimmedUid || undefined,
-      });
-      setShowAddUser(false);
-      resetAddUserForm();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not create user.');
-    } finally {
-      setCreatingUser(false);
-    }
+    setConfirmState({
+      title: 'Confirm Add / Link Staff Account',
+      description: `Provision or link ${newFullName.trim()} (${newEmail.trim().toLowerCase()}) with ${getRoleLabel(newRole)} permissions?`,
+      confirmLabel: 'Confirm Add Staff',
+      tone: 'primary',
+      details: [
+        { label: 'Full Name', value: newFullName.trim() },
+        { label: 'Employee ID', value: newEmployeeId.trim() },
+        { label: 'Email', value: newEmail.trim().toLowerCase() },
+        { label: 'System Role', value: getRoleLabel(newRole) },
+        { label: 'Branch', value: `${newBranchCode} — ${selectedBranch?.name || newBranchCode}` },
+      ],
+      action: async () => {
+        setCreatingUser(true);
+        try {
+          await adminCreateVaultUser({
+            actor,
+            email: newEmail,
+            password: addMode === 'password' ? newPassword : undefined,
+            fullName: newFullName,
+            employeeId: newEmployeeId,
+            branchCode: newBranchCode,
+            branchName: selectedBranch?.name || newBranchCode,
+            role: newRole,
+            linkMode,
+            existingUid: trimmedUid || undefined,
+          });
+          setShowAddUser(false);
+          resetAddUserForm();
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Could not create user.');
+        } finally {
+          setCreatingUser(false);
+        }
+      },
+    });
   };
 
-  const handleSyncFromDatabase = async (e: React.FormEvent) => {
+  const handleSyncFromDatabase = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSyncResult(null);
-    setSyncingDb(true);
-    try {
-      const fallbackBranch = branches.find((b) => b.branchCode === syncDefaultBranchCode);
-      const res = await syncUsersFromProjectDatabase({
-        actor,
-        sourceDatabaseId,
-        defaultBranchCode: syncDefaultBranchCode,
-        defaultBranchName: fallbackBranch?.name || syncDefaultBranchCode,
-        defaultRole: syncDefaultRole,
-        syncMissingBranches,
-        existingUsers: users,
-        existingBranches: branches,
-      });
-      setSyncResult(res);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to sync users from database.');
-    } finally {
-      setSyncingDb(false);
-    }
+    const fallbackBranch = branches.find((b) => b.branchCode === syncDefaultBranchCode);
+
+    setConfirmState({
+      title: 'Confirm Staff Database Sync',
+      description: `Import staff profiles from "${sourceDatabaseId.trim() || '(default)'}"? All newly synced accounts are created as Suspended until manually activated.`,
+      confirmLabel: 'Confirm Sync Users',
+      tone: 'indigo',
+      details: [
+        { label: 'Source Database', value: sourceDatabaseId.trim() || '(default)' },
+        { label: 'Default Role', value: getRoleLabel(syncDefaultRole) },
+        {
+          label: 'Fallback Branch',
+          value: syncDefaultBranchCode
+            ? `${syncDefaultBranchCode} — ${fallbackBranch?.name || syncDefaultBranchCode}`
+            : 'None',
+        },
+        { label: 'Sync Branches', value: syncMissingBranches ? 'Yes' : 'No' },
+      ],
+      action: async () => {
+        setSyncingDb(true);
+        try {
+          const res = await syncUsersFromProjectDatabase({
+            actor,
+            sourceDatabaseId,
+            defaultBranchCode: syncDefaultBranchCode,
+            defaultBranchName: fallbackBranch?.name || syncDefaultBranchCode,
+            defaultRole: syncDefaultRole,
+            syncMissingBranches,
+            existingUsers: users,
+            existingBranches: branches,
+          });
+          setSyncResult(res);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to sync users from database.');
+        } finally {
+          setSyncingDb(false);
+        }
+      },
+    });
   };
 
-  const handleSaveUserEdit = async (e: React.FormEvent) => {
+  const handleSaveUserEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
-    setSavingUser(true);
     setErrorMsg(null);
-    try {
-      const br = branches.find((b) => b.branchCode === editingUser.branchCode);
-      await adminUpdateVaultUser({
-        actor,
-        target: {
-          ...editingUser,
-          branchName: br?.name || editingUser.branchName,
-        },
-        previousRole: editingOriginalRole,
-      });
-      setEditingUser(null);
-      setGrantingAccessMode(false);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Update failed.');
-    } finally {
-      setSavingUser(false);
-    }
+    const targetSnapshot = editingUser;
+    const br = branches.find((b) => b.branchCode === targetSnapshot.branchCode);
+
+    setConfirmState({
+      title: grantingAccessMode ? 'Confirm Grant System Access' : 'Confirm Staff Profile Update',
+      description: `Save updated role, branch, and access status for ${targetSnapshot.fullName}?`,
+      confirmLabel: grantingAccessMode ? 'Confirm Grant Access' : 'Confirm Save Changes',
+      tone: targetSnapshot.active ? 'emerald' : 'amber',
+      details: [
+        { label: 'Staff Member', value: `${targetSnapshot.fullName} (${targetSnapshot.employeeId})` },
+        { label: 'System Role', value: getRoleLabel(targetSnapshot.role) },
+        { label: 'Assigned Branch', value: `${targetSnapshot.branchCode} — ${br?.name || targetSnapshot.branchName}` },
+        { label: 'Account Status', value: targetSnapshot.active ? 'Active' : 'Suspended' },
+      ],
+      action: async () => {
+        setSavingUser(true);
+        try {
+          await adminUpdateVaultUser({
+            actor,
+            target: {
+              ...targetSnapshot,
+              branchName: br?.name || targetSnapshot.branchName,
+            },
+            previousRole: editingOriginalRole,
+          });
+          setEditingUser(null);
+          setGrantingAccessMode(false);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Update failed.');
+        } finally {
+          setSavingUser(false);
+        }
+      },
+    });
   };
 
   const mainBranches = branches.filter((b) => !b.isExtension);
@@ -268,77 +328,101 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
     setShowBranchForm(true);
   };
 
-  const handleSaveBranch = async (e: React.FormEvent) => {
+  const handleSaveBranch = (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingBranch(true);
     setErrorMsg(null);
     setBranchFormError(null);
-    try {
-      const cleanCode = normalizeBranchCode(bCode).slice(0, 24);
-      if (!cleanCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanCode)) {
-        throw new Error('Enter a valid Branch Code (letters, numbers, hyphen, or underscore).');
-      }
 
-      const cleanName = bName.trim();
-      if (!cleanName) {
-        throw new Error('Branch Name is required.');
-      }
-
-      const duplicate = branches.find(
-        (b) =>
-          b.branchCode.toLowerCase() === cleanCode.toLowerCase() &&
-          (b.docId || b.id) !== editingBranchId
-      );
-      if (duplicate) {
-        throw new Error(
-          `Branch code "${cleanCode}" already exists (${duplicate.name}). Edit that branch instead.`
-        );
-      }
-
-      const cleanParent = bIsExtension ? normalizeBranchCode(bParentBranchCode).slice(0, 24) : '';
-      if (bIsExtension && (!cleanParent || cleanParent === cleanCode)) {
-        throw new Error('Select a valid parent Main Branch for this extension branch.');
-      }
-
-      const cleanId =
-        editingBranchId || `br_${cleanCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
-      await saveVaultBranch({
-        actor,
-        previousBranchCode: editingBranchId ? editingBranchPrevCode : undefined,
-        branch: {
-          id: cleanId,
-          docId: editingBranchId || undefined,
-          branchCode: cleanCode,
-          name: cleanName,
-          address: bAddress,
-          email: bEmail,
-          telephone: bPhone,
-          active: bActive,
-          isExtension: bIsExtension,
-          parentBranchCode: bIsExtension ? cleanParent : null,
-          createdAt: editingBranchCreatedAt,
-        },
-      });
-      setShowBranchForm(false);
-      setEditingBranchId(null);
-      setEditingBranchPrevCode('');
-      setEditingBranchCreatedAt(undefined);
-      setBranchFormError(null);
-      setBCode('');
-      setBName('');
-      setBAddress('');
-      setBEmail('');
-      setBPhone('');
-      setBIsExtension(false);
-      setBParentBranchCode('');
-      setBActive(true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Branch save failed.';
+    const cleanCode = normalizeBranchCode(bCode).slice(0, 24);
+    if (!cleanCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanCode)) {
+      const msg = 'Enter a valid Branch Code (letters, numbers, hyphen, or underscore).';
       setBranchFormError(msg);
-      setErrorMsg(msg);
-    } finally {
-      setSavingBranch(false);
+      return;
     }
+
+    const cleanName = bName.trim();
+    if (!cleanName) {
+      setBranchFormError('Branch Name is required.');
+      return;
+    }
+
+    const duplicate = branches.find(
+      (b) =>
+        b.branchCode.toLowerCase() === cleanCode.toLowerCase() &&
+        (b.docId || b.id) !== editingBranchId
+    );
+    if (duplicate) {
+      setBranchFormError(
+        `Branch code "${cleanCode}" already exists (${duplicate.name}). Edit that branch instead.`
+      );
+      return;
+    }
+
+    const cleanParent = bIsExtension ? normalizeBranchCode(bParentBranchCode).slice(0, 24) : '';
+    if (bIsExtension && (!cleanParent || cleanParent === cleanCode)) {
+      setBranchFormError('Select a valid parent Main Branch for this extension branch.');
+      return;
+    }
+
+    const cleanId =
+      editingBranchId || `br_${cleanCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+
+    setConfirmState({
+      title: editingBranchId ? 'Confirm Update Bank Branch' : 'Confirm Add Bank Branch',
+      description: `Save branch ${cleanCode} — ${cleanName} to the branch directory?`,
+      confirmLabel: 'Confirm Save Branch',
+      tone: 'primary',
+      details: [
+        { label: 'Branch Code', value: cleanCode },
+        { label: 'Branch Name', value: cleanName },
+        {
+          label: 'Branch Type',
+          value: bIsExtension ? `Extension (Main: ${cleanParent})` : 'Main Branch',
+        },
+        { label: 'Status', value: bActive ? 'Active' : 'Inactive' },
+      ],
+      action: async () => {
+        setSavingBranch(true);
+        try {
+          await saveVaultBranch({
+            actor,
+            previousBranchCode: editingBranchId ? editingBranchPrevCode : undefined,
+            branch: {
+              id: cleanId,
+              docId: editingBranchId || undefined,
+              branchCode: cleanCode,
+              name: cleanName,
+              address: bAddress,
+              email: bEmail,
+              telephone: bPhone,
+              active: bActive,
+              isExtension: bIsExtension,
+              parentBranchCode: bIsExtension ? cleanParent : null,
+              createdAt: editingBranchCreatedAt,
+            },
+          });
+          setShowBranchForm(false);
+          setEditingBranchId(null);
+          setEditingBranchPrevCode('');
+          setEditingBranchCreatedAt(undefined);
+          setBranchFormError(null);
+          setBCode('');
+          setBName('');
+          setBAddress('');
+          setBEmail('');
+          setBPhone('');
+          setBIsExtension(false);
+          setBParentBranchCode('');
+          setBActive(true);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Branch save failed.';
+          setBranchFormError(msg);
+          setErrorMsg(msg);
+        } finally {
+          setSavingBranch(false);
+        }
+      },
+    });
   };
 
   const openAddCategoryModal = () => {
@@ -363,54 +447,97 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
     setShowCategoryModal(true);
   };
 
-  const handleSaveCategory = async (e: React.FormEvent) => {
+  const handleSaveCategory = (e: React.FormEvent) => {
     e.preventDefault();
     setCatFormError(null);
-    setSavingCategory(true);
-    try {
-      await saveTransactionCategory({
-        actor,
-        category: {
-          id: editingCatId || undefined,
-          name: catName,
-          direction: catDirection,
-          defaultRemark: catRemark,
-          active: catActive,
-          sortOrder: Number(catSortOrder) || 100,
-        },
-      });
-      setShowCategoryModal(false);
-      setEditingCatId(null);
-    } catch (err) {
-      setCatFormError(err instanceof Error ? err.message : 'Failed to save category.');
-    } finally {
-      setSavingCategory(false);
+    if (!catName.trim()) {
+      setCatFormError('Category Name is required.');
+      return;
     }
+
+    setConfirmState({
+      title: editingCatId ? 'Confirm Update Category' : 'Confirm Add Category',
+      description: `Save transaction category "${catName.trim()}" and its auto-loaded remark?`,
+      confirmLabel: 'Confirm Save Category',
+      tone: 'primary',
+      details: [
+        { label: 'Category Name', value: catName.trim() },
+        { label: 'Direction', value: catDirection === 'BOTH' ? 'ISSUED & LODGED' : catDirection },
+        { label: 'Auto Remark', value: catRemark.trim() || 'None' },
+        { label: 'Status', value: catActive ? 'Active' : 'Inactive' },
+      ],
+      action: async () => {
+        setSavingCategory(true);
+        try {
+          await saveTransactionCategory({
+            actor,
+            category: {
+              id: editingCatId || undefined,
+              name: catName,
+              direction: catDirection,
+              defaultRemark: catRemark,
+              active: catActive,
+              sortOrder: Number(catSortOrder) || 100,
+            },
+          });
+          setShowCategoryModal(false);
+          setEditingCatId(null);
+        } catch (err) {
+          setCatFormError(err instanceof Error ? err.message : 'Failed to save category.');
+        } finally {
+          setSavingCategory(false);
+        }
+      },
+    });
   };
 
-  const handleDeleteCategory = async (cat: TransactionCategory) => {
+  const requestDeleteCategory = (cat: TransactionCategory) => {
     setErrorMsg(null);
-    setBusyCategoryId(cat.id);
-    try {
-      await deleteTransactionCategory({ actor, category: cat });
-      setConfirmDeleteCatId(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete category.');
-    } finally {
-      setBusyCategoryId(null);
-    }
+    setConfirmState({
+      title: 'Confirm Delete Transaction Category',
+      description: `Permanently delete transaction category "${cat.name}"?`,
+      confirmLabel: 'Confirm Delete',
+      tone: 'danger',
+      details: [
+        { label: 'Category Name', value: cat.name },
+        { label: 'Direction', value: cat.direction === 'BOTH' ? 'ISSUED & LODGED' : cat.direction },
+        { label: 'Auto Remark', value: cat.defaultRemark || 'None' },
+      ],
+      action: async () => {
+        setBusyCategoryId(cat.id);
+        try {
+          await deleteTransactionCategory({ actor, category: cat });
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to delete category.');
+        } finally {
+          setBusyCategoryId(null);
+        }
+      },
+    });
   };
 
-  const handleSeedDefaultCategories = async () => {
+  const requestSeedDefaultCategories = () => {
     setErrorMsg(null);
-    setSeedingCategories(true);
-    try {
-      await seedDefaultTransactionCategories({ actor, existingCategories: categories });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load default categories.');
-    } finally {
-      setSeedingCategories(false);
-    }
+    setConfirmState({
+      title: 'Confirm Load Default Presets',
+      description: 'Seed any missing default transaction categories and auto-remarks into Firestore?',
+      confirmLabel: 'Confirm Load Presets',
+      tone: 'indigo',
+      details: [
+        { label: 'Current Categories', value: `${categories.length}` },
+        { label: 'Default Presets', value: `${DEFAULT_TRANSACTION_CATEGORIES.length}` },
+      ],
+      action: async () => {
+        setSeedingCategories(true);
+        try {
+          await seedDefaultTransactionCategories({ actor, existingCategories: categories });
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to load default categories.');
+        } finally {
+          setSeedingCategories(false);
+        }
+      },
+    });
   };
 
   const isTargetProtectedSuperAdmin = (u: VaultUserProfile) =>
@@ -520,7 +647,7 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
                 <button
                   type="button"
                   disabled={seedingCategories}
-                  onClick={handleSeedDefaultCategories}
+                  onClick={requestSeedDefaultCategories}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${seedingCategories ? 'animate-spin' : ''}`} />
@@ -858,44 +985,25 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {confirmDeleteCatId === cat.id ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteCatId(null)}
-                              className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-semibold cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyCategoryId === cat.id}
-                              onClick={() => handleDeleteCategory(cat)}
-                              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
-                            >
-                              {busyCategoryId === cat.id ? 'Deleting...' : 'Confirm Delete'}
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditCategoryModal(cat)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteCatId(cat.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        )}
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditCategoryModal(cat)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyCategoryId === cat.id}
+                            onClick={() => requestDeleteCategory(cat)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{busyCategoryId === cat.id ? 'Deleting...' : 'Delete'}</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1591,6 +1699,29 @@ export const AdminDirectoryView: React.FC<AdminDirectoryViewProps> = ({
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel}
+        tone={confirmState?.tone}
+        details={confirmState?.details}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action();
+            setConfirmState(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+      />
     </div>
   );
 };
