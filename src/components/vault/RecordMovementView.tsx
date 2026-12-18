@@ -37,6 +37,7 @@ import {
   issueTellerCashBags,
   lodgeTellerCashBag,
 } from '../../services/vaultService';
+import { setOtaUnsavedWork } from '../../services/otaUpdateService';
 
 interface RecordMovementViewProps {
   user: VaultUserProfile;
@@ -132,6 +133,18 @@ export const RecordMovementView: React.FC<RecordMovementViewProps> = ({
   const canOperateTellerBags = !isDayClosed && Boolean(branchCode);
   const totalAmount = calculateFourBooksTotalLkr(books);
   const hasAnyInvalidValues = Object.values(invalidBooks).some(Boolean);
+
+  useEffect(() => {
+    const hasDraft =
+      totalAmount > 0 || Boolean(tellerNumber.trim()) || Boolean(bagAmountInput.trim()) || Boolean(bagTellerNo.trim());
+    setOtaUnsavedWork(hasDraft);
+  }, [totalAmount, tellerNumber, bagAmountInput, bagTellerNo]);
+
+  useEffect(() => {
+    return () => {
+      setOtaUnsavedWork(false);
+    };
+  }, []);
 
   const bagSummary = useMemo(
     () => computeTellerCashBagSummary(tellerCashBags, selectedDate),

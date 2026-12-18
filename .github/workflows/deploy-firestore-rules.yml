@@ -1,0 +1,40 @@
+name: Auto-Deploy Firestore Rules
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'firebase-blueprint.json'
+      - 'firebase-applet-config.json'
+  workflow_dispatch:
+
+jobs:
+  deploy-firestore-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate & Deploy Firestore Rules
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured; skipping automated CI Firestore rules deploy."
+            exit 0
+          fi
+          SA_FILE="$(mktemp)"
+          trap 'rm -f "$SA_FILE"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          PROJECT_ID="$(node -e "const fs=require('fs');const cfg=JSON.parse(fs.readFileSync('firebase-applet-config.json','utf8'));console.log(cfg.projectId);")"
+          npx --yes firebase-tools deploy --only firestore:rules --project "$PROJECT_ID" --non-interactive

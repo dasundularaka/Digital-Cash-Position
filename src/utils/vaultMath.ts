@@ -727,3 +727,129 @@ export function computeTellerCashBagSummary(
     heldClosingLkr,
   };
 }
+
+export function addDaysToDateStr(dateStr: string, deltaDays: number): string {
+  const parts = dateStr.split('-').map((n) => Number(n));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return getTodayDateStr();
+  }
+  const dt = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+  dt.setDate(dt.getDate() + deltaDays);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addMonthsToDateStr(dateStr: string, deltaMonths: number): string {
+  const parts = dateStr.split('-').map((n) => Number(n));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return getTodayDateStr();
+  }
+  const dt = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+  dt.setMonth(dt.getMonth() + deltaMonths);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function resolveReportDateRange(
+  preset: import('../types/vault').ReportPeriodPreset,
+  anchorDate: string = getTodayDateStr(),
+  customFrom?: string,
+  customTo?: string
+): {
+  fromDate: string;
+  toDate: string;
+  label: string;
+  isLifetime: boolean;
+} {
+  const today = anchorDate || getTodayDateStr();
+  switch (preset) {
+    case 'TODAY':
+      return {
+        fromDate: today,
+        toDate: today,
+        label: `Today (${today})`,
+        isLifetime: false,
+      };
+    case 'LAST_WEEK': {
+      const from = addDaysToDateStr(today, -6);
+      return {
+        fromDate: from,
+        toDate: today,
+        label: `Last Week (${from} to ${today})`,
+        isLifetime: false,
+      };
+    }
+    case 'LAST_MONTH': {
+      const from = addMonthsToDateStr(today, -1);
+      return {
+        fromDate: from,
+        toDate: today,
+        label: `Last Month (${from} to ${today})`,
+        isLifetime: false,
+      };
+    }
+    case 'LAST_3_MONTHS': {
+      const from = addMonthsToDateStr(today, -3);
+      return {
+        fromDate: from,
+        toDate: today,
+        label: `Last 03 Months (${from} to ${today})`,
+        isLifetime: false,
+      };
+    }
+    case 'LAST_YEAR': {
+      const from = addMonthsToDateStr(today, -12);
+      return {
+        fromDate: from,
+        toDate: today,
+        label: `Last Year (${from} to ${today})`,
+        isLifetime: false,
+      };
+    }
+    case 'LIFETIME':
+      return {
+        fromDate: '2000-01-01',
+        toDate: today,
+        label: `Lifetime (All History through ${today})`,
+        isLifetime: true,
+      };
+    case 'CUSTOM': {
+      const rawFrom = customFrom && /^\d{4}-\d{2}-\d{2}$/.test(customFrom) ? customFrom : today;
+      const rawTo = customTo && /^\d{4}-\d{2}-\d{2}$/.test(customTo) ? customTo : today;
+      const from = rawFrom <= rawTo ? rawFrom : rawTo;
+      const to = rawFrom <= rawTo ? rawTo : rawFrom;
+      return {
+        fromDate: from,
+        toDate: to,
+        label: `Custom Range (${from} to ${to})`,
+        isLifetime: false,
+      };
+    }
+  }
+}
+
+export function getMovementBookAmounts(movement: VaultMovement): Record<VaultBookType, number> {
+  const out: Record<VaultBookType, number> = {
+    RUNNING_CASH: 0,
+    NEW_NOTES: 0,
+    COINS: 0,
+    SUNDRIES: 0,
+  };
+  if (movement.books) {
+    for (const book of VAULT_BOOKS) {
+      out[book.type] = calculateBookTotalLkr(book.type, movement.books[book.type]);
+    }
+    const sumBooks = out.RUNNING_CASH + out.NEW_NOTES + out.COINS + out.SUNDRIES;
+    if (sumBooks > 0) return out;
+  }
+  if (movement.bookType !== 'ALL' && out[movement.bookType] !== undefined) {
+    const calc = calculateBookTotalLkr(movement.bookType, movement.denominations);
+    out[movement.bookType] = calc > 0 ? calc : Number(movement.totalAmount || 0);
+  }
+  return out;
+}
+

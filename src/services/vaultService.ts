@@ -25,11 +25,13 @@ import {
 import { db, firebaseConfig, getProjectFirestore } from '../firebase/config';
 import { handleFirestoreError, OperationType } from '../firebase/errors';
 import {
+  BranchPeriodReportData,
   DailyBalanceRecord,
   DenominationCounts,
   ExtensionBranchBalance,
   FourBookCounts,
   MovementDirection,
+  ReportBranchScope,
   TellerCashBag,
   TransactionCategory,
   TransactionCategoryDirection,
@@ -2295,3 +2297,322 @@ export async function adminUpdateVaultUser(params: {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+function getTimestampSeconds(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
+    return Number((ts as any).seconds || 0);
+  }
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? 0 : Math.floor(parsed / 1000);
+  }
+  return 0;
+}
+
+function inDateRange(dateStr: string | undefined | null, fromDate: string, toDate: string, isLifetime: boolean): boolean {
+  if (!dateStr) return false;
+  if (isLifetime) return true;
+  return dateStr >= fromDate && dateStr <= toDate;
+}
+
+async function queryCollectionByBranchWithDateFallback<T extends { id?: string; date?: string }>(params: {
+  collectionName: 'vault_movements' | 'daily_balances' | 'audit_logs' | 'extension_balances';
+  branchField?: 'branchCode' | 'parentBranchCode';
+  branchValue: string;
+  fromDate: string;
+  toDate: string;
+  isLifetime: boolean;
+  rangeLimit?: number;
+  fallbackLimit?: number;
+}): Promise<{ items: T[]; hitCap: boolean }> {
+  const {
+    collectionName,
+    branchField = 'branchCode',
+    branchValue,
+    fromDate,
+    toDate,
+    isLifetime,
+    rangeLimit = 2500,
+    fallbackLimit = 3500,
+  } = params;
+
+  if (!isLifetime) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, collectionName),
+          where(branchField, '==', branchValue),
+          where('date', '>=', fromDate),
+          where('date', '<=', toDate),
+          limit(rangeLimit)
+        )
+      );
+      return {
+        items: snap.docs.map((d) => ({ ...(d.data() as T), id: (d.data() as any).id || d.id })),
+        hitCap: snap.size >= rangeLimit,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (!msg.includes('index') && !msg.includes('failed-precondition')) {
+        throw err;
+      }
+    }
+  }
+
+  const snap = await getDocs(
+    query(
+      collection(db, collectionName),
+      where(branchField, '==', branchValue),
+      limit(fallbackLimit)
+    )
+  );
+  const items = snap.docs
+    .map((d) => ({ ...(d.data() as T), id: (d.data() as any).id || d.id }))
+    .filter((item) => inDateRange(item.date, fromDate, toDate, isLifetime));
+  return {
+    items,
+    hitCap: snap.size >= fallbackLimit,
+  };
+}
+
+export async function fetchPeriodReportData(params: {
+  branchCode: string;
+  scope: ReportBranchScope;
+  linkedExtensionCodes?: string[];
+  fromDate: string;
+  toDate: string;
+  isLifetime?: boolean;
+  canAccessAllBranches?: boolean;
+}): Promise<BranchPeriodReportData> {
+  const {
+    branchCode,
+    scope,
+    linkedExtensionCodes = [],
+    fromDate,
+    toDate,
+    isLifetime = false,
+    canAccessAllBranches = false,
+  } = params;
+
+  const cleanFrom = fromDate <= toDate ? fromDate : toDate;
+  const cleanTo = fromDate <= toDate ? toDate : fromDate;
+  const truncatedWarnings: string[] = [];
+
+  const movementsMap = new Map<string, VaultMovement>();
+  const dailyMap = new Map<string, DailyBalanceRecord>();
+  const extMap = new Map<string, ExtensionBranchBalance>();
+  const bagMap = new Map<string, TellerCashBag>();
+  const auditMap = new Map<string, VaultAuditLog>();
+
+  try {
+    if (scope === 'ALL' && canAccessAllBranches) {
+      const queryCap = 3000;
+      const [movSnap, balSnap, extSnap, bagSnap, audSnap] = await Promise.all([
+        getDocs(
+          isLifetime
+            ? query(collection(db, 'vault_movements'), limit(queryCap))
+            : query(
+                collection(db, 'vault_movements'),
+                where('date', '>=', cleanFrom),
+                where('date', '<=', cleanTo),
+                limit(queryCap)
+              )
+        ),
+        getDocs(
+          isLifetime
+            ? query(collection(db, 'daily_balances'), limit(queryCap))
+            : query(
+                collection(db, 'daily_balances'),
+                where('date', '>=', cleanFrom),
+                where('date', '<=', cleanTo),
+                limit(queryCap)
+              )
+        ),
+        getDocs(
+          isLifetime
+            ? query(collection(db, 'extension_balances'), limit(2000))
+            : query(
+                collection(db, 'extension_balances'),
+                where('date', '>=', cleanFrom),
+                where('date', '<=', cleanTo),
+                limit(2000)
+              )
+        ),
+        getDocs(query(collection(db, 'teller_cash_bags'), limit(2500))),
+        getDocs(
+          isLifetime
+            ? query(collection(db, 'audit_logs'), limit(1500))
+            : query(
+                collection(db, 'audit_logs'),
+                where('date', '>=', cleanFrom),
+                where('date', '<=', cleanTo),
+                limit(1500)
+              )
+        ),
+      ]);
+
+      if (movSnap.size >= queryCap) truncatedWarnings.push(`Movements reached ${queryCap} record limit`);
+      if (balSnap.size >= queryCap) truncatedWarnings.push(`Daily balances reached ${queryCap} record limit`);
+
+      movSnap.docs.forEach((d) => {
+        const m = d.data() as VaultMovement;
+        movementsMap.set(m.id || d.id, { ...m, id: m.id || d.id });
+      });
+      balSnap.docs.forEach((d) => {
+        const b = d.data() as DailyBalanceRecord;
+        dailyMap.set(b.id || d.id, { ...b, id: b.id || d.id });
+      });
+      extSnap.docs.forEach((d) => {
+        const e = d.data() as ExtensionBranchBalance;
+        extMap.set(e.id || d.id, { ...e, id: e.id || d.id });
+      });
+      bagSnap.docs.forEach((d) => {
+        const bag = d.data() as TellerCashBag;
+        const id = bag.id || d.id;
+        const lodgedInRange = inDateRange(bag.lodgeDate, cleanFrom, cleanTo, isLifetime);
+        const issuedInRange = Boolean(bag.issuedDate && inDateRange(bag.issuedDate, cleanFrom, cleanTo, isLifetime));
+        const heldDuringRange = bag.status === 'HELD' && bag.lodgeDate <= cleanTo;
+        if (isLifetime || lodgedInRange || issuedInRange || heldDuringRange) {
+          bagMap.set(id, { ...bag, id });
+        }
+      });
+      audSnap.docs.forEach((d) => {
+        const a = d.data() as VaultAuditLog;
+        auditMap.set(a.id || d.id, { ...a, id: a.id || d.id });
+      });
+    } else {
+      const targetCodes = Array.from(
+        new Set(
+          scope === 'CONSOLIDATED'
+            ? [branchCode, ...linkedExtensionCodes].filter(Boolean)
+            : [branchCode].filter(Boolean)
+        )
+      );
+
+      for (const code of targetCodes) {
+        const [movRes, balRes, bagSnap, audRes] = await Promise.all([
+          queryCollectionByBranchWithDateFallback<VaultMovement>({
+            collectionName: 'vault_movements',
+            branchValue: code,
+            fromDate: cleanFrom,
+            toDate: cleanTo,
+            isLifetime,
+          }),
+          queryCollectionByBranchWithDateFallback<DailyBalanceRecord>({
+            collectionName: 'daily_balances',
+            branchValue: code,
+            fromDate: cleanFrom,
+            toDate: cleanTo,
+            isLifetime,
+          }),
+          getDocs(
+            query(
+              collection(db, 'teller_cash_bags'),
+              where('branchCode', '==', code),
+              limit(1500)
+            )
+          ),
+          queryCollectionByBranchWithDateFallback<VaultAuditLog>({
+            collectionName: 'audit_logs',
+            branchValue: code,
+            fromDate: cleanFrom,
+            toDate: cleanTo,
+            isLifetime,
+            rangeLimit: 1000,
+            fallbackLimit: 1200,
+          }).catch(() => ({ items: [] as VaultAuditLog[], hitCap: false })),
+        ]);
+
+        if (movRes.hitCap) truncatedWarnings.push(`Movements for ${code} reached query cap`);
+        if (balRes.hitCap) truncatedWarnings.push(`Daily balances for ${code} reached query cap`);
+
+        movRes.items.forEach((m) => movementsMap.set(m.id, m));
+        balRes.items.forEach((b) => dailyMap.set(b.id, b));
+        audRes.items.forEach((a) => auditMap.set(a.id, a));
+        bagSnap.docs.forEach((d) => {
+          const bag = d.data() as TellerCashBag;
+          const id = bag.id || d.id;
+          const lodgedInRange = inDateRange(bag.lodgeDate, cleanFrom, cleanTo, isLifetime);
+          const issuedInRange = Boolean(bag.issuedDate && inDateRange(bag.issuedDate, cleanFrom, cleanTo, isLifetime));
+          const heldDuringRange = bag.status === 'HELD' && bag.lodgeDate <= cleanTo;
+          if (isLifetime || lodgedInRange || issuedInRange || heldDuringRange) {
+            bagMap.set(id, { ...bag, id });
+          }
+        });
+      }
+
+      if (scope === 'CONSOLIDATED' || linkedExtensionCodes.length > 0) {
+        const extByParent = await queryCollectionByBranchWithDateFallback<ExtensionBranchBalance>({
+          collectionName: 'extension_balances',
+          branchField: 'parentBranchCode',
+          branchValue: branchCode,
+          fromDate: cleanFrom,
+          toDate: cleanTo,
+          isLifetime,
+          rangeLimit: 1500,
+          fallbackLimit: 2000,
+        }).catch(() => ({ items: [] as ExtensionBranchBalance[], hitCap: false }));
+        extByParent.items.forEach((e) => extMap.set(e.id, e));
+      } else {
+        const extOwn = await queryCollectionByBranchWithDateFallback<ExtensionBranchBalance>({
+          collectionName: 'extension_balances',
+          branchField: 'branchCode',
+          branchValue: branchCode,
+          fromDate: cleanFrom,
+          toDate: cleanTo,
+          isLifetime,
+          rangeLimit: 1000,
+          fallbackLimit: 1200,
+        }).catch(() => ({ items: [] as ExtensionBranchBalance[], hitCap: false }));
+        extOwn.items.forEach((e) => extMap.set(e.id, e));
+      }
+    }
+  } catch (error) {
+    const msg = formatFirebaseActionError(error, 'Failed to load period report records.', 'Reports Query');
+    showIslandError(msg, 'Report Query Failed');
+    throw new Error(msg);
+  }
+
+  const movements = Array.from(movementsMap.values()).sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    if (dCmp !== 0) return dCmp;
+    return getTimestampSeconds(b.createdAt) - getTimestampSeconds(a.createdAt);
+  });
+
+  const dailyBalances = Array.from(dailyMap.values()).sort((a, b) =>
+    (b.date || '').localeCompare(a.date || '')
+  );
+
+  const extensionBalances = Array.from(extMap.values()).sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    if (dCmp !== 0) return dCmp;
+    return (a.branchCode || '').localeCompare(b.branchCode || '', undefined, { numeric: true });
+  });
+
+  const tellerCashBags = Array.from(bagMap.values()).sort((a, b) => {
+    const tCmp = (a.tellerNumber || '').localeCompare(b.tellerNumber || '', undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (tCmp !== 0) return tCmp;
+    return (b.lodgeDate || '').localeCompare(a.lodgeDate || '');
+  });
+
+  const auditLogs = Array.from(auditMap.values()).sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    if (dCmp !== 0) return dCmp;
+    return getTimestampSeconds(b.createdAt) - getTimestampSeconds(a.createdAt);
+  });
+
+  return {
+    movements,
+    dailyBalances,
+    extensionBalances,
+    tellerCashBags,
+    auditLogs,
+    fetchedAt: new Date().toISOString(),
+    truncatedWarnings,
+  };
+}
+

@@ -600,6 +600,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAppRelease(data) {
+      return data.keys().hasAll(['id', 'version', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'version', 'buildTime', 'commitSha', 'releaseNotes',
+          'forceImmediate', 'broadcastId', 'updatedAt', 'updatedBy'
+        ])
+        && data.id == 'appRelease'
+        && data.version is string && data.version.size() > 0 && data.version.size() <= 80
+        && (!('buildTime' in data) || data.buildTime == null || (data.buildTime is string && data.buildTime.size() <= 64))
+        && (!('commitSha' in data) || data.commitSha == null || (data.commitSha is string && data.commitSha.size() <= 64))
+        && (!('releaseNotes' in data) || data.releaseNotes == null || (data.releaseNotes is string && data.releaseNotes.size() <= 300))
+        && (!('forceImmediate' in data) || data.forceImmediate == null || data.forceImmediate is bool)
+        && (!('broadcastId' in data) || data.broadcastId == null || (data.broadcastId is string && data.broadcastId.size() <= 64))
+        && isValidTimestampOrStrOrInt(data.updatedAt)
+        && (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
     // ---------------- Collection Rules ----------------
 
     // Startup connection verification doc
@@ -1251,6 +1268,17 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(categoryId)
         && isSuperAdmin();
+    }
+
+    // Public OTA Release Signal (Read-only app version pointer; Super Admin / CI writable)
+    match /systemConfig/{configId} {
+      allow get: if configId == 'appRelease';
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && configId == 'appRelease'
+        && isSuperAdmin()
+        && isValidAppRelease(incoming());
+      allow delete: if false;
     }
   }
 }

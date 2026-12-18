@@ -4,6 +4,7 @@ import {
   Check,
   CheckSquare,
   Eye,
+  FileSpreadsheet,
   History,
   LayoutDashboard,
   LogOut,
@@ -16,10 +17,18 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../firebase/config';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { VaultAppIcon } from './VaultAppIcon';
+import {
+  APP_BUILD_INFO,
+  consumeRestoredTabAfterOta,
+  publishOtaReleaseSignal,
+  registerOtaTabProvider,
+} from '../../services/otaUpdateService';
 import {
   DailyBalanceRecord,
   ExtensionBranchBalance,
@@ -59,6 +68,7 @@ import { ApprovalQueueView } from './ApprovalQueueView';
 import { PrintEodRegisterView } from './PrintEodRegisterView';
 import { AuditTrailView } from './AuditTrailView';
 import { AdminDirectoryView } from './AdminDirectoryView';
+import { ReportsView } from './ReportsView';
 import { ConfirmDialog, ConfirmDialogDetail, ConfirmDialogTone } from './ConfirmDialog';
 
 type VaultTab =
@@ -66,6 +76,7 @@ type VaultTab =
   | 'movements'
   | 'approvals'
   | 'print'
+  | 'reports'
   | 'audit'
   | 'admin';
 
@@ -74,6 +85,7 @@ const TAB_LABELS: Record<VaultTab, string> = {
   movements: 'Record Movement',
   approvals: 'Approval Queue',
   print: 'Print EOD Register',
+  reports: 'Reports & Exports',
   audit: 'Audit Trail',
   admin: 'Branch & User Admin',
 };
@@ -101,7 +113,13 @@ export const VaultShell: React.FC = () => {
   const { isDark, updateThemePreferences } = useTheme();
   const isOnline = useOnlineStatus();
 
-  const [activeTab, setActiveTab] = useState<VaultTab>('overview');
+  const [activeTab, setActiveTab] = useState<VaultTab>(() => {
+    const restored = consumeRestoredTabAfterOta() as VaultTab | null;
+    if (restored && Object.prototype.hasOwnProperty.call(TAB_LABELS, restored)) {
+      return restored;
+    }
+    return 'overview';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [viewAsOpen, setViewAsOpen] = useState(false);
   const viewAsRef = useRef<HTMLDivElement | null>(null);
@@ -236,6 +254,51 @@ export const VaultShell: React.FC = () => {
       setActiveTab('overview');
     }
   }, [activeTab, isAdmin]);
+
+  // Preserve active tab across seamless automatic OTA updates
+  useEffect(() => {
+    return registerOtaTabProvider(() => activeTab);
+  }, [activeTab]);
+
+  // In production builds, if Super Admin opens a newly deployed build and systemConfig/appRelease
+  // still holds an older version, publish the live build signal so all open branch terminals update immediately.
+  const syncedReleaseVersionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!import.meta.env.PROD || !isSuperAdmin || viewAsRole || userProfile?.role !== 'SUPER_ADMIN') {
+      return;
+    }
+    const currentVersion = APP_BUILD_INFO.version;
+    if (!currentVersion || currentVersion.startsWith('dev-') || syncedReleaseVersionRef.current === currentVersion) {
+      return;
+    }
+    syncedReleaseVersionRef.current = currentVersion;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const manifest = (await res.json()) as { version?: string };
+        if (cancelled || manifest?.version !== currentVersion) return;
+
+        const snap = await getDoc(doc(db, 'systemConfig', 'appRelease'));
+        const remoteVersion = snap.exists() ? String(snap.data()?.version || '') : '';
+        if (!cancelled && remoteVersion !== currentVersion) {
+          await publishOtaReleaseSignal({
+            releaseNotes: `Automatic update to build ${currentVersion}`,
+            updatedBy: userProfile?.fullName || 'Super Admin',
+            forceImmediate: true,
+          });
+        }
+      } catch {
+        // Non-fatal: fallback /version.json polling & SW still auto-update clients
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, viewAsRole, userProfile?.role, userProfile?.fullName]);
 
   // Close top-right View-As popup on outside click or Escape key
   useEffect(() => {
@@ -464,6 +527,7 @@ export const VaultShell: React.FC = () => {
       badge: queueBadgeCount > 0 ? queueBadgeCount : undefined,
     },
     { id: 'print', label: 'Print EOD Register', icon: Printer },
+    { id: 'reports', label: 'Reports & Exports', icon: FileSpreadsheet },
     { id: 'audit', label: 'Audit Trail', icon: History },
     { id: 'admin', label: 'Branch & Users', icon: Shield, hidden: !isAdmin },
   ];
@@ -962,6 +1026,17 @@ export const VaultShell: React.FC = () => {
                   pendingCount={unapprovedMovementCount}
                   unapprovedExtCount={unapprovedExtCount}
                   onBack={() => setActiveTab('overview')}
+                />
+              )}
+
+              {activeTab === 'reports' && (
+                <ReportsView
+                  user={effectiveActor}
+                  branchCode={activeBranchCode}
+                  branchName={activeBranchName}
+                  linkedExtensions={linkedExtensions}
+                  canAccessAllBranches={hasMultiBranchAccess}
+                  selectedDate={selectedDate}
                 />
               )}
 

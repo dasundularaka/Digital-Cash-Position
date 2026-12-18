@@ -281,3 +281,25 @@ export interface TransactionCategory {
   updatedAt?: unknown;
 }
 
+export type ReportPeriodPreset =
+  | 'TODAY'
+  | 'LAST_WEEK'
+  | 'LAST_MONTH'
+  | 'LAST_3_MONTHS'
+  | 'LAST_YEAR'
+  | 'LIFETIME'
+  | 'CUSTOM';
+
+export type ReportBranchScope = 'CURRENT' | 'CONSOLIDATED' | 'ALL';
+
+export type ReportExportFormat = 'pdf' | 'xlsx' | 'docx' | 'csv' | 'json' | 'html';
+
+export interface BranchPeriodReportData {
+  movements: VaultMovement[];
+  dailyBalances: DailyBalanceRecord[];
+  extensionBalances: ExtensionBranchBalance[];
+  tellerCashBags: TellerCashBag[];
+  auditLogs: VaultAuditLog[];
+  fetchedAt: string;
+  truncatedWarnings: string[];
+}
