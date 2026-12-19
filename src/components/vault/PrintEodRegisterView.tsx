@@ -143,6 +143,7 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   const handleConfirmLockEod = async (remarksInput: string) => {
     setLockError(null);
     setLocking(true);
+    let detailedError: string | null = null;
     try {
       await finalizeAndLockEodRegister({
         checker: user,
@@ -153,10 +154,16 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
         expectedClosingBooks,
         pendingCount,
         remarks: remarksInput,
+        onErrorDetail: (msg) => {
+          detailedError = msg;
+        },
       });
       setLockConfirmOpen(false);
     } catch (err) {
-      setLockError(extractReadableFirebaseError(err, 'Failed to lock EOD register.', 'Lock EOD Register'));
+      setLockError(
+        detailedError ||
+          extractReadableFirebaseError(err, 'Failed to lock EOD register.', 'Lock EOD Register')
+      );
       setLockConfirmOpen(false);
     } finally {
       setLocking(false);

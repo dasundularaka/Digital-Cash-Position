@@ -1352,10 +1352,24 @@ export async function finalizeAndLockEodRegister(params: {
   expectedClosingBooks: FourBookCounts;
   pendingCount: number;
   remarks?: string;
+  onErrorDetail?: (message: string) => void;
 }): Promise<void> {
-  const { checker, date, pendingCount } = params;
+  const { checker, pendingCount } = params;
+  const currentAuthUser = auth.currentUser;
+  if (!currentAuthUser) {
+    throw new Error('Your sign-in session expired. Please sign in again before locking the EOD register.');
+  }
+  if (currentAuthUser.uid !== checker.uid) {
+    throw new Error('Active staff profile does not match your signed-in account. Please refresh and sign in again.');
+  }
+
+  const cleanDate = (params.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Select a valid business date (YYYY-MM-DD) before locking the EOD register.');
+  }
+
   const cleanBranchCode = normalizeBranchCode(checker.branchCode).slice(0, 24);
-  if (!cleanBranchCode) {
+  if (!cleanBranchCode || !/^[a-zA-Z0-9_-]{1,24}$/.test(cleanBranchCode)) {
     throw new Error('Select a valid branch before locking the EOD register.');
   }
   if (pendingCount > 0) {
@@ -1371,25 +1385,32 @@ export async function finalizeAndLockEodRegister(params: {
 
   const openingTotalLkr = calculateFourBooksTotalLkr(normalizedOpening);
   const expectedClosingTotalLkr = calculateFourBooksTotalLkr(normalizedClosing);
-  const balanceId = `${cleanBranchCode}_${date}`;
+  const balanceId = `${cleanBranchCode}_${cleanDate}`;
   const path = `daily_balances/${balanceId}`;
   const docRef = doc(db, 'daily_balances', balanceId);
 
   const verificationHash = await generateVerificationHash({
     branchCode: cleanBranchCode,
-    date,
+    date: cleanDate,
     expectedClosingTotalLkr,
     physicalCountTotalLkr: expectedClosingTotalLkr,
     varianceTotalLkr: 0,
-    countedByUid: checker.uid,
-    checkerUid: checker.uid,
+    countedByUid: currentAuthUser.uid,
+    checkerUid: currentAuthUser.uid,
   });
 
+  let failedOp: 'getDoc' | 'updateDoc' | 'setDoc' = 'getDoc';
+  let existingDataForDiag: Record<string, any> | null = null;
+  let writtenPayloadForDiag: Record<string, any> | null = null;
+  const cleanRole = sanitizeVaultRole(checker.actualRole || checker.role);
+
   try {
+    failedOp = 'getDoc';
     const existingSnap = await getDoc(docRef);
     const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
+    existingDataForDiag = existingData;
     if (existingData?.status === 'CLOSED') {
-      throw new Error(`EOD Register for ${date} is already CLOSED and locked.`);
+      throw new Error(`EOD Register for ${cleanDate} is already CLOSED and locked.`);
     }
 
     const cleanRemarks = params.remarks?.trim().slice(0, 500) || null;
@@ -1406,7 +1427,7 @@ export async function finalizeAndLockEodRegister(params: {
       physicalCountTotalLkr: expectedClosingTotalLkr,
       varianceTotalLkr: 0,
       varianceRemarks: cleanRemarks,
-      checkerUid: checker.uid.slice(0, 128),
+      checkerUid: currentAuthUser.uid.slice(0, 128),
       checkerName: ((checker.fullName || '').trim() || 'Manager').slice(0, 120),
       checkerEmployeeId: ((checker.employeeId || '').trim() || 'MGR').slice(0, 40),
       closedAt: serverTimestamp(),
@@ -1417,7 +1438,7 @@ export async function finalizeAndLockEodRegister(params: {
     if (existingData) {
       if (!existingData.id) mutableFields.id = balanceId;
       if (!existingData.branchCode) mutableFields.branchCode = cleanBranchCode;
-      if (!existingData.date) mutableFields.date = date;
+      if (!existingData.date) mutableFields.date = cleanDate;
       const existingCreated = existingData.createdAt;
       const hasValidCreatedAt =
         (typeof existingCreated === 'string' && existingCreated.length > 0 && existingCreated.length <= 64) ||
@@ -1426,12 +1447,15 @@ export async function finalizeAndLockEodRegister(params: {
       if (!hasValidCreatedAt) {
         mutableFields.createdAt = serverTimestamp();
       }
-      await updateDoc(docRef, mutableFields);
+      const updatePayload = sanitizeFirestoreData(mutableFields);
+      writtenPayloadForDiag = updatePayload;
+      failedOp = 'updateDoc';
+      await updateDoc(docRef, updatePayload);
     } else {
-      await setDoc(docRef, {
+      const createPayload = sanitizeFirestoreData({
         id: balanceId,
         branchCode: cleanBranchCode,
-        date,
+        date: cleanDate,
         ...mutableFields,
         countedByUid: null,
         countedByName: null,
@@ -1443,11 +1467,14 @@ export async function finalizeAndLockEodRegister(params: {
         recommendedAt: null,
         createdAt: serverTimestamp(),
       });
+      writtenPayloadForDiag = createPayload;
+      failedOp = 'setDoc';
+      await setDoc(docRef, createPayload);
     }
 
     await appendVaultAuditLog({
       branchCode: cleanBranchCode,
-      date,
+      date: cleanDate,
       action: 'EOD_APPROVED_LOCKED',
       actor: checker,
       targetType: 'daily_balance',
@@ -1457,17 +1484,111 @@ export async function finalizeAndLockEodRegister(params: {
     });
 
     showIslandSuccess(
-      `EOD Register locked for ${date}. Hash: ${verificationHash}`,
+      `EOD Register locked for ${cleanDate}. Hash: ${verificationHash}`,
       'EOD Register Locked'
     );
   } catch (error) {
-    const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
-    const isPermErr = rawMsg.includes('permission-denied') || rawMsg.includes('insufficient permissions');
-    const diagSuffix = isPermErr
-      ? ` [Role: ${checker.actualRole || checker.role}, Branch: ${checker.branchCode || 'NONE'}, Target: ${balanceId}]`
-      : '';
-    const msg = `${formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register')}${diagSuffix}`;
-    showIslandError(msg, 'EOD Lock Rejected');
+    const baseMsg = formatFirebaseActionError(error, 'Could not lock EOD register.', 'Lock EOD Register');
+    const isPermErr = baseMsg.includes('Security Rule Rejection');
+    let fullMsg = baseMsg;
+
+    if (isPermErr) {
+      let userDocDiag = 'unknown';
+      let plainHint = '';
+      try {
+        const userSnap = await getDoc(doc(db, 'users', currentAuthUser.uid));
+        if (!userSnap.exists()) {
+          userDocDiag = 'MISSING';
+        } else {
+          const ud = userSnap.data() as Record<string, any>;
+          userDocDiag = `role=${String(ud.role ?? 'MISSING')},active=${String(ud.active ?? 'MISSING')},branch=${String(ud.branchCode ?? 'NONE')}`;
+          if (ud.active === false) {
+            plainHint = ' Your staff profile is inactive (active: false) in the database.';
+          }
+        }
+      } catch {
+        userDocDiag = 'READ_DENIED';
+      }
+
+      const authEmail = (currentAuthUser.email || '').trim().toLowerCase();
+      const verified = Boolean(currentAuthUser.emailVerified);
+      if (!plainHint && !verified && authEmail === SYSTEM_OWNER_EMAIL) {
+        plainHint = ' Your Email/Password session is unverified; sign in with Google if your user record is not yet set to SUPER_ADMIN.';
+      }
+
+      const existingDiag = existingDataForDiag
+        ? `EXISTS(status=${String(existingDataForDiag.status ?? 'NONE')},branch=${String(existingDataForDiag.branchCode ?? 'NONE')},date=${String(existingDataForDiag.date ?? 'NONE')},id=${String(existingDataForDiag.id ?? 'NONE')},createdType=${existingDataForDiag.createdAt === null ? 'null' : typeof existingDataForDiag.createdAt})`
+        : failedOp === 'getDoc'
+        ? 'READ_DENIED'
+        : 'NONE';
+
+      const ruleFailures: string[] = [];
+      const payloadObj = writtenPayloadForDiag || {};
+      const mergedObj: Record<string, any> = existingDataForDiag
+        ? { ...existingDataForDiag, ...payloadObj }
+        : payloadObj;
+      if (failedOp === 'setDoc' || failedOp === 'updateDoc') {
+        const reqKeys = [
+          'id', 'branchCode', 'branchName', 'date', 'status',
+          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+          'expectedClosingBooks', 'physicalCountBooks',
+          'openingTotalLkr', 'expectedClosingTotalLkr', 'physicalCountTotalLkr',
+          'varianceTotalLkr', 'createdAt', 'updatedAt',
+        ];
+        const allowedCreateKeys = new Set([
+          ...reqKeys,
+          'varianceRemarks',
+          'countedByUid', 'countedByName', 'countedByEmployeeId', 'countedAt',
+          'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+          'checkerUid', 'checkerName', 'checkerEmployeeId', 'closedAt',
+          'verificationHash',
+        ]);
+        const allowedUpdateAffected = new Set([
+          'id', 'branchCode', 'date', 'branchName', 'status',
+          'openingBooks', 'approvedIssuedBooks', 'approvedLodgedBooks',
+          'expectedClosingBooks', 'physicalCountBooks', 'openingTotalLkr',
+          'expectedClosingTotalLkr', 'physicalCountTotalLkr', 'varianceTotalLkr',
+          'varianceRemarks', 'checkerUid', 'checkerName', 'checkerEmployeeId',
+          'closedAt', 'verificationHash', 'createdAt', 'updatedAt',
+        ]);
+        const missingReq = reqKeys.filter((k) => !(k in mergedObj));
+        if (missingReq.length > 0) ruleFailures.push(`missing(${missingReq.join(',')})`);
+        if (failedOp === 'setDoc') {
+          const extra = Object.keys(payloadObj).filter((k) => !allowedCreateKeys.has(k));
+          if (extra.length > 0) ruleFailures.push(`extraCreate(${extra.join(',')})`);
+        } else {
+          const extraAff = Object.keys(payloadObj).filter((k) => !allowedUpdateAffected.has(k));
+          if (extraAff.length > 0) ruleFailures.push(`extraUpdate(${extraAff.join(',')})`);
+          if (existingDataForDiag?.id && existingDataForDiag.id !== mergedObj.id) ruleFailures.push('id_mismatch');
+          if (existingDataForDiag?.branchCode && existingDataForDiag.branchCode !== mergedObj.branchCode) ruleFailures.push('branch_mismatch');
+          if (existingDataForDiag?.date && existingDataForDiag.date !== mergedObj.date) ruleFailures.push('date_mismatch');
+        }
+        if (mergedObj.id !== balanceId) ruleFailures.push('docId_mismatch');
+        if (mergedObj.status !== 'CLOSED') ruleFailures.push('status');
+        if (mergedObj.varianceTotalLkr !== 0) ruleFailures.push('varianceTotalLkr');
+        if (mergedObj.physicalCountTotalLkr !== mergedObj.expectedClosingTotalLkr) ruleFailures.push('closing_mismatch');
+        if (typeof mergedObj.openingTotalLkr !== 'number' || mergedObj.openingTotalLkr < 0) ruleFailures.push('openingTotalLkr');
+        if (typeof mergedObj.physicalCountTotalLkr !== 'number' || mergedObj.physicalCountTotalLkr < 0) ruleFailures.push('physicalCountTotalLkr');
+        if (mergedObj.checkerUid !== currentAuthUser.uid) ruleFailures.push('checkerUid');
+        if (typeof mergedObj.checkerName !== 'string' || mergedObj.checkerName.length < 1 || mergedObj.checkerName.length > 120) ruleFailures.push('checkerName');
+        if (typeof mergedObj.checkerEmployeeId !== 'string' || mergedObj.checkerEmployeeId.length < 1 || mergedObj.checkerEmployeeId.length > 40) ruleFailures.push('checkerEmployeeId');
+        if (typeof mergedObj.verificationHash !== 'string' || mergedObj.verificationHash.length < 8 || mergedObj.verificationHash.length > 128) ruleFailures.push('verificationHash');
+        const hasValidTs = (v: unknown) => Boolean(v && typeof v === 'object' && ('_methodName' in (v as any) || typeof (v as any).isEqual === 'function'));
+        if (!hasValidTs(payloadObj.closedAt)) ruleFailures.push('closedAt:not_serverTimestamp');
+        if (!hasValidTs(payloadObj.updatedAt)) ruleFailures.push('updatedAt:not_serverTimestamp');
+        if (failedOp === 'setDoc' && !hasValidTs(payloadObj.createdAt)) ruleFailures.push('createdAt:not_serverTimestamp');
+      }
+
+      const ruleCheckStr = failedOp === 'getDoc' ? 'N/A(getDoc)' : ruleFailures.length === 0 ? 'PASS' : `FAIL(${ruleFailures.join(';')})`;
+      const errCode = String((error as any)?.code || 'unknown');
+      const rawErrShort = (error instanceof Error ? error.message : String(error || '')).slice(0, 120);
+
+      fullMsg = `${baseMsg}${plainHint} [DB: ${firebaseConfig.firestoreDatabaseId}, Project: ${firebaseConfig.projectId}, Op: ${failedOp}, AuthEmail: ${authEmail || 'NONE'}, Verified: ${verified}, UserDoc: (${userDocDiag}), Existing: ${existingDiag}, Role: ${cleanRole}, Branch: ${cleanBranchCode}, Target: ${balanceId}, RuleChecks: ${ruleCheckStr}, ErrCode: ${errCode}, RawError: ${rawErrShort}]`;
+      console.error('FinalizeEod Permission Diagnostic:', fullMsg);
+    }
+
+    params.onErrorDetail?.(fullMsg);
+    showIslandError(fullMsg, 'EOD Lock Rejected');
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
