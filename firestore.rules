@@ -22,11 +22,11 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidBranchCode(code) {
-      return code is string && code.size() > 0 && code.size() <= 24 && code.matches('^[a-zA-Z0-9_\\-]+$');
+      return code is string && code.size() > 0 && code.size() <= 24 && code.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidDateStr(d) {
@@ -155,42 +155,46 @@ service cloud.firestore {
 
     // ---------------- Denomination Map Blueprints ----------------
 
+    function isValidDenomQty(val, allowNegative) {
+      return val is int && (allowNegative || val >= 0);
+    }
+
     function isValidNoteBookMap(m, allowNegative) {
       return m is map
         && m.keys().hasOnly(['5000', '2000', '1000', '500', '100', '50', '20'])
-        && m.get('5000', 0) is int && (allowNegative || m.get('5000', 0) >= 0)
-        && m.get('2000', 0) is int && (allowNegative || m.get('2000', 0) >= 0)
-        && m.get('1000', 0) is int && (allowNegative || m.get('1000', 0) >= 0)
-        && m.get('500', 0) is int && (allowNegative || m.get('500', 0) >= 0)
-        && m.get('100', 0) is int && (allowNegative || m.get('100', 0) >= 0)
-        && m.get('50', 0) is int && (allowNegative || m.get('50', 0) >= 0)
-        && m.get('20', 0) is int && (allowNegative || m.get('20', 0) >= 0);
+        && isValidDenomQty(m.get('5000', 0), allowNegative)
+        && isValidDenomQty(m.get('2000', 0), allowNegative)
+        && isValidDenomQty(m.get('1000', 0), allowNegative)
+        && isValidDenomQty(m.get('500', 0), allowNegative)
+        && isValidDenomQty(m.get('100', 0), allowNegative)
+        && isValidDenomQty(m.get('50', 0), allowNegative)
+        && isValidDenomQty(m.get('20', 0), allowNegative);
     }
 
     function isValidCoinBookMap(m, allowNegative) {
       return m is map
         && m.keys().hasOnly(['20', '10', '5', '2', '1'])
-        && m.get('20', 0) is int && (allowNegative || m.get('20', 0) >= 0)
-        && m.get('10', 0) is int && (allowNegative || m.get('10', 0) >= 0)
-        && m.get('5', 0) is int && (allowNegative || m.get('5', 0) >= 0)
-        && m.get('2', 0) is int && (allowNegative || m.get('2', 0) >= 0)
-        && m.get('1', 0) is int && (allowNegative || m.get('1', 0) >= 0);
+        && isValidDenomQty(m.get('20', 0), allowNegative)
+        && isValidDenomQty(m.get('10', 0), allowNegative)
+        && isValidDenomQty(m.get('5', 0), allowNegative)
+        && isValidDenomQty(m.get('2', 0), allowNegative)
+        && isValidDenomQty(m.get('1', 0), allowNegative);
     }
 
     function isValidSundryBookMap(m, allowNegative) {
       return m is map
         && m.keys().hasOnly(['5000', '2000', '1000', '500', '100', '50', '20', '10', '5', '2', '1'])
-        && m.get('5000', 0) is int && (allowNegative || m.get('5000', 0) >= 0)
-        && m.get('2000', 0) is int && (allowNegative || m.get('2000', 0) >= 0)
-        && m.get('1000', 0) is int && (allowNegative || m.get('1000', 0) >= 0)
-        && m.get('500', 0) is int && (allowNegative || m.get('500', 0) >= 0)
-        && m.get('100', 0) is int && (allowNegative || m.get('100', 0) >= 0)
-        && m.get('50', 0) is int && (allowNegative || m.get('50', 0) >= 0)
-        && m.get('20', 0) is int && (allowNegative || m.get('20', 0) >= 0)
-        && m.get('10', 0) is int && (allowNegative || m.get('10', 0) >= 0)
-        && m.get('5', 0) is int && (allowNegative || m.get('5', 0) >= 0)
-        && m.get('2', 0) is int && (allowNegative || m.get('2', 0) >= 0)
-        && m.get('1', 0) is int && (allowNegative || m.get('1', 0) >= 0);
+        && isValidDenomQty(m.get('5000', 0), allowNegative)
+        && isValidDenomQty(m.get('2000', 0), allowNegative)
+        && isValidDenomQty(m.get('1000', 0), allowNegative)
+        && isValidDenomQty(m.get('500', 0), allowNegative)
+        && isValidDenomQty(m.get('100', 0), allowNegative)
+        && isValidDenomQty(m.get('50', 0), allowNegative)
+        && isValidDenomQty(m.get('20', 0), allowNegative)
+        && isValidDenomQty(m.get('10', 0), allowNegative)
+        && isValidDenomQty(m.get('5', 0), allowNegative)
+        && isValidDenomQty(m.get('2', 0), allowNegative)
+        && isValidDenomQty(m.get('1', 0), allowNegative);
     }
 
     function isValidDenomMapForBook(bookType, m) {

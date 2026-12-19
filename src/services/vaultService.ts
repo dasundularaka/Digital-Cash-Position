@@ -1076,7 +1076,109 @@ export async function createVaultMovement(params: {
         plainHint = ' Your Email/Password session is unverified; sign in with Google if your user record is not yet set to SUPER_ADMIN.';
       }
 
-      const diag = ` [DB: ${firebaseConfig.firestoreDatabaseId}, Verified: ${verified}, UserDoc: (${userDocDiag}), Day: ${dayDocDiag}, Book: ${resolvedBookType}, Total: ${totalAmount}, Role: ${cleanMakerRole}, Branch: ${cleanBranchCode}, Date: ${cleanDate}]`;
+      const payloadObj = sanitizeFirestoreData(movement) as Record<string, any>;
+      const payloadKeys = Object.keys(payloadObj);
+      const requiredKeys = [
+        'id', 'branchCode', 'branchName', 'date', 'bookType', 'direction',
+        'category', 'referenceNo', 'counterparty', 'denominations', 'totalAmount',
+        'status', 'makerUid', 'makerName', 'makerEmployeeId', 'createdAt', 'updatedAt',
+      ];
+      const allowedKeys = new Set([
+        'id', 'branchCode', 'branchName', 'date', 'bookType', 'books', 'direction',
+        'category', 'referenceNo', 'counterparty', 'remarks', 'denominations', 'totalAmount',
+        'status', 'makerUid', 'makerName', 'makerEmployeeId', 'makerEmail', 'makerRole', 'actedAsRole',
+        'supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt',
+        'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason',
+        'createdAt', 'updatedAt', 'reviewedAt',
+      ]);
+      const validRoles = new Set(['USER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN']);
+      const noteKeys = ['5000', '2000', '1000', '500', '100', '50', '20'];
+      const coinKeys = ['20', '10', '5', '2', '1'];
+      const sundryKeys = ['5000', '2000', '1000', '500', '100', '50', '20', '10', '5', '2', '1'];
+      const bookKeySpec: Record<string, string[]> = {
+        RUNNING_CASH: noteKeys,
+        NEW_NOTES: noteKeys,
+        COINS: coinKeys,
+        SUNDRIES: sundryKeys,
+      };
+      const checkDenomMap = (label: string, m: unknown, allowed: string[], failures: string[]) => {
+        if (!m || typeof m !== 'object' || Array.isArray(m)) {
+          failures.push(`${label}:not_map`);
+          return;
+        }
+        const rec = m as Record<string, unknown>;
+        const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
+        if (extra.length > 0) failures.push(`${label}:extra(${extra.join(',')})`);
+        for (const k of allowed) {
+          const v = rec[k] ?? 0;
+          if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+            failures.push(`${label}.${k}:bad_int(${String(v)})`);
+          }
+        }
+      };
+
+      const ruleFailures: string[] = [];
+      const missingReq = requiredKeys.filter((k) => !(k in payloadObj));
+      const extraKeys = payloadKeys.filter((k) => !allowedKeys.has(k));
+      if (missingReq.length > 0) ruleFailures.push(`missing(${missingReq.join(',')})`);
+      if (extraKeys.length > 0) ruleFailures.push(`extra(${extraKeys.join(',')})`);
+      if (typeof payloadObj.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(payloadObj.id)) ruleFailures.push('id');
+      if (typeof payloadObj.branchCode !== 'string' || !/^[a-zA-Z0-9_-]{1,24}$/.test(payloadObj.branchCode)) ruleFailures.push('branchCode');
+      if (typeof payloadObj.branchName !== 'string' || payloadObj.branchName.length < 1 || payloadObj.branchName.length > 120) ruleFailures.push('branchName');
+      if (typeof payloadObj.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(payloadObj.date)) ruleFailures.push('date');
+      if (!['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES', 'ALL'].includes(payloadObj.bookType)) ruleFailures.push('bookType');
+      if (!['ISSUED', 'LODGED'].includes(payloadObj.direction)) ruleFailures.push('direction');
+      if (typeof payloadObj.category !== 'string' || payloadObj.category.length < 1 || payloadObj.category.length > 80) ruleFailures.push('category');
+      if (typeof payloadObj.referenceNo !== 'string' || payloadObj.referenceNo.length < 1 || payloadObj.referenceNo.length > 64) ruleFailures.push('referenceNo');
+      if (typeof payloadObj.counterparty !== 'string' || payloadObj.counterparty.length < 1 || payloadObj.counterparty.length > 120) ruleFailures.push('counterparty');
+      if (payloadObj.remarks !== null && payloadObj.remarks !== undefined && (typeof payloadObj.remarks !== 'string' || payloadObj.remarks.length > 500)) ruleFailures.push('remarks');
+      if (payloadObj.bookType === 'ALL') {
+        if (!payloadObj.books || typeof payloadObj.books !== 'object') {
+          ruleFailures.push('books:missing');
+        } else {
+          const bKeys = Object.keys(payloadObj.books);
+          const reqB = ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES'];
+          if (bKeys.length !== 4 || reqB.some((k) => !bKeys.includes(k))) {
+            ruleFailures.push(`books:keys(${bKeys.join(',')})`);
+          } else {
+            for (const bk of reqB) {
+              checkDenomMap(`books.${bk}`, payloadObj.books[bk], bookKeySpec[bk], ruleFailures);
+            }
+          }
+        }
+        if (!payloadObj.denominations || typeof payloadObj.denominations !== 'object' || Object.keys(payloadObj.denominations).length !== 0) {
+          ruleFailures.push(`denominations:expected_empty(${Object.keys(payloadObj.denominations || {}).join(',')})`);
+        }
+      } else {
+        checkDenomMap(`denominations`, payloadObj.denominations, bookKeySpec[payloadObj.bookType] || [], ruleFailures);
+        if (payloadObj.books !== undefined && payloadObj.books !== null) {
+          for (const bk of ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES']) {
+            checkDenomMap(`books.${bk}`, payloadObj.books[bk], bookKeySpec[bk], ruleFailures);
+          }
+        }
+      }
+      if (typeof payloadObj.totalAmount !== 'number' || !Number.isFinite(payloadObj.totalAmount) || payloadObj.totalAmount <= 0) ruleFailures.push('totalAmount');
+      if (payloadObj.status !== 'PENDING') ruleFailures.push('status');
+      if (payloadObj.makerUid !== currentAuthUser.uid || typeof payloadObj.makerUid !== 'string' || payloadObj.makerUid.length < 1 || payloadObj.makerUid.length > 128) ruleFailures.push('makerUid');
+      if (typeof payloadObj.makerName !== 'string' || payloadObj.makerName.length < 1 || payloadObj.makerName.length > 120) ruleFailures.push('makerName');
+      if (typeof payloadObj.makerEmployeeId !== 'string' || payloadObj.makerEmployeeId.length < 1 || payloadObj.makerEmployeeId.length > 40) ruleFailures.push('makerEmployeeId');
+      if (payloadObj.makerEmail !== null && payloadObj.makerEmail !== undefined && (typeof payloadObj.makerEmail !== 'string' || payloadObj.makerEmail.length > 160)) ruleFailures.push('makerEmail');
+      if (payloadObj.makerRole !== null && payloadObj.makerRole !== undefined && !validRoles.has(payloadObj.makerRole)) ruleFailures.push(`makerRole(${String(payloadObj.makerRole)})`);
+      if (payloadObj.actedAsRole !== null && payloadObj.actedAsRole !== undefined && !validRoles.has(payloadObj.actedAsRole)) ruleFailures.push(`actedAsRole(${String(payloadObj.actedAsRole)})`);
+      for (const nk of ['supervisorUid', 'supervisorName', 'supervisorEmployeeId', 'recommendedAt', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt']) {
+        if (payloadObj[nk] !== null) ruleFailures.push(`${nk}:not_null`);
+      }
+      const hasValidTs = (v: unknown) => Boolean(v && typeof v === 'object' && ('_methodName' in (v as any) || typeof (v as any).isEqual === 'function'));
+      if (!hasValidTs(payloadObj.createdAt)) ruleFailures.push('createdAt:not_serverTimestamp');
+      if (!hasValidTs(payloadObj.updatedAt)) ruleFailures.push('updatedAt:not_serverTimestamp');
+
+      const ruleCheckStr = ruleFailures.length === 0 ? 'PASS' : `FAIL(${ruleFailures.join(';')})`;
+      const errCode = String((error as any)?.code || 'unknown');
+      const rawErrShort = (error instanceof Error ? error.message : String(error || '')).slice(0, 120);
+      const denomKeys = payloadObj.denominations && typeof payloadObj.denominations === 'object' ? Object.keys(payloadObj.denominations).length : -1;
+      const booksKeys = payloadObj.books && typeof payloadObj.books === 'object' ? Object.keys(payloadObj.books).join(',') : 'NONE';
+
+      const diag = ` [DB: ${firebaseConfig.firestoreDatabaseId}, Project: ${firebaseConfig.projectId}, AuthEmail: ${authEmail || 'NONE'}, Verified: ${verified}, UserDoc: (${userDocDiag}), Day: ${dayDocDiag}, Book: ${resolvedBookType}, Total: ${totalAmount}, Role: ${cleanMakerRole}, Branch: ${cleanBranchCode}, Date: ${cleanDate}, DenomKeys: ${denomKeys}, BooksKeys: ${booksKeys}, RuleChecks: ${ruleCheckStr}, ErrCode: ${errCode}, RawError: ${rawErrShort}]`;
       fullMsg = `${baseMsg}${plainHint}${diag}`;
       console.error('RecordMovement Permission Diagnostic:', fullMsg);
     }
