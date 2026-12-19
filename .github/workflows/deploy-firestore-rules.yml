@@ -29,7 +29,11 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
-            echo "FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured; skipping automated CI Firestore rules deploy."
+            echo "::warning title=Firestore Rules Not Deployed::FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured; firestore.rules was NOT deployed to production."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "### Firestore Rules Deploy Skipped" >> "$GITHUB_STEP_SUMMARY"
+              echo "Set the \`FIREBASE_SERVICE_ACCOUNT_JSON\` repository secret (or publish \`firestore.rules\` directly in Firebase Console to database \`digital-cash-position-ai\`)." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
           SA_FILE="$(mktemp)"
@@ -37,5 +41,5 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
           PROJECT_ID="$(node -e "const fs=require('fs');const sa=JSON.parse(fs.readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));const cfg=JSON.parse(fs.readFileSync('firebase-applet-config.json','utf8'));console.log(process.env.FIREBASE_PROJECT_ID||sa.project_id||cfg.projectId);")"
-          echo "Deploying firestore.rules to project: $PROJECT_ID"
+          echo "Deploying firestore.rules to project: $PROJECT_ID (database: digital-cash-position-ai)"
           npx --yes firebase-tools deploy --only firestore:rules --project "$PROJECT_ID" --non-interactive

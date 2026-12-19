@@ -10,6 +10,14 @@ import {
 } from 'firebase/firestore';
 import bundledConfig from '../../firebase-applet-config.json';
 
+function normalizeFirestoreDatabaseId(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'default') {
+    return '(default)';
+  }
+  return trimmed;
+}
+
 export const firebaseConfig = {
   apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || bundledConfig.apiKey,
   authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || bundledConfig.authDomain,
@@ -18,7 +26,9 @@ export const firebaseConfig = {
   messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || bundledConfig.messagingSenderId,
   appId: import.meta.env?.VITE_FIREBASE_APP_ID || bundledConfig.appId,
   measurementId: import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID || bundledConfig.measurementId,
-  firestoreDatabaseId: import.meta.env?.VITE_FIREBASE_FIRESTORE_DATABASE_ID || bundledConfig.firestoreDatabaseId || '(default)',
+  firestoreDatabaseId: normalizeFirestoreDatabaseId(
+    import.meta.env?.VITE_FIREBASE_FIRESTORE_DATABASE_ID || bundledConfig.firestoreDatabaseId
+  ),
 };
 
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
@@ -43,7 +53,7 @@ function createFirestoreInstance(): Firestore {
 }
 
 export function getProjectFirestore(databaseId: string): Firestore {
-  const cleanId = databaseId.trim() || '(default)';
+  const cleanId = normalizeFirestoreDatabaseId(databaseId);
   if (cleanId === firebaseConfig.firestoreDatabaseId) {
     return db;
   }
@@ -78,7 +88,9 @@ export async function testFirestoreConnection(): Promise<void> {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.toLowerCase().includes('the client is offline')) {
-      console.error('Firestore client is offline. Please verify Firebase configuration.');
+      console.error(
+        `Firestore client is offline for project "${firebaseConfig.projectId}" (database "${firebaseConfig.firestoreDatabaseId}"). Please verify Firebase configuration.`
+      );
     }
   }
 }

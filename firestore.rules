@@ -30,7 +30,7 @@ service cloud.firestore {
     }
 
     function isValidDateStr(d) {
-      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function isValidTimestampOrStrOrInt(val) {
