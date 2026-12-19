@@ -2600,7 +2600,16 @@ export async function syncUsersFromProjectDatabase(params: {
       updatedAt: nowIso,
     });
 
-    await setDoc(doc(db, 'users', targetUid), payload, { merge: true });
+    const targetRef = doc(db, 'users', targetUid);
+    const existingTargetSnap = await getDoc(targetRef);
+    if (existingTargetSnap.exists()) {
+      existingUids.add(targetUid);
+      existingEmails.add(targetEmail);
+      skippedExisting++;
+      continue;
+    }
+
+    await setDoc(targetRef, payload);
     existingUids.add(targetUid);
     existingEmails.add(targetEmail);
     importedUsers++;

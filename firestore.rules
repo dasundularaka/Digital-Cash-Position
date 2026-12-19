@@ -87,6 +87,7 @@ service cloud.firestore {
 
     function isMainBranchFor(targetBranchCode) {
       return targetBranchCode != ''
+        && myUserData().get('branchCode', '') != ''
         && exists(/databases/$(database)/documents/branch_links/$(targetBranchCode))
         && get(/databases/$(database)/documents/branch_links/$(targetBranchCode)).data.get('active', true) != false
         && get(/databases/$(database)/documents/branch_links/$(targetBranchCode)).data.get('parentBranchCode', '') == myUserData().get('branchCode', '');
@@ -697,7 +698,7 @@ service cloud.firestore {
       );
       allow list: if isVaultAdmin() || (
         isActiveUser() && (
-          existing().get('parentBranchCode', '') == myUserData().get('branchCode', '') ||
+          (myUserData().get('branchCode', '') != '' && existing().get('parentBranchCode', '') == myUserData().get('branchCode', '')) ||
           canAccessBranch(existing().get('branchCode', ''))
         )
       );
@@ -730,18 +731,18 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(balanceId)
         && isValidExtensionBalance(incoming())
-        && incoming().id == existing().id
-        && incoming().branchCode == existing().branchCode
-        && incoming().parentBranchCode == existing().parentBranchCode
-        && incoming().date == existing().date
-        && incoming().createdAt == existing().createdAt
-        && !isDayClosed(existing().branchCode, existing().date)
-        && !isDayClosed(existing().parentBranchCode, existing().date)
+        && incoming().id == existing().get('id', balanceId)
+        && incoming().branchCode == existing().get('branchCode', '')
+        && incoming().parentBranchCode == existing().get('parentBranchCode', '')
+        && incoming().date == existing().get('date', '')
+        && ('createdAt' in existing() && incoming().createdAt == existing().createdAt)
+        && !isDayClosed(existing().get('branchCode', ''), existing().get('date', ''))
+        && !isDayClosed(existing().get('parentBranchCode', ''), existing().get('date', ''))
         && incoming().updatedAt == request.time
         && (
           // Chief Teller (USER) or Super Admin updates/resubmits extension balance -> returns to PENDING authorization
           (
-            isUserForBranch(existing().branchCode)
+            isUserForBranch(existing().get('branchCode', ''))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'branchName', 'books', 'totalLkr', 'remarks', 'status',
               'submittedByUid', 'submittedByName', 'submittedByEmployeeId', 'submittedByEmail', 'submittedAt',
@@ -765,9 +766,9 @@ service cloud.firestore {
           ) ||
           // Stage 1: Supervisor Recommends or Rejects PENDING submission
           (
-            existing().status == 'PENDING'
-            && isSupervisorForBranch(existing().branchCode)
-            && (isSuperAdmin() || existing().submittedByUid != request.auth.uid)
+            existing().get('status', '') == 'PENDING'
+            && isSupervisorForBranch(existing().get('branchCode', ''))
+            && (isSuperAdmin() || (existing().get('submittedByUid', '') != '' && existing().get('submittedByUid', '') != request.auth.uid))
             && (
               (
                 incoming().status == 'RECOMMENDED'
@@ -790,9 +791,9 @@ service cloud.firestore {
           ) ||
           // Stage 2: Manager Approves or Rejects RECOMMENDED submission
           (
-            existing().status == 'RECOMMENDED'
-            && isManagerForBranch(existing().branchCode)
-            && (isSuperAdmin() || (existing().submittedByUid != request.auth.uid && existing().get('supervisorUid', '') != request.auth.uid))
+            existing().get('status', '') == 'RECOMMENDED'
+            && isManagerForBranch(existing().get('branchCode', ''))
+            && (isSuperAdmin() || (existing().get('submittedByUid', '') != '' && existing().get('submittedByUid', '') != request.auth.uid && existing().get('supervisorUid', '') != '' && existing().get('supervisorUid', '') != request.auth.uid))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
             ])
@@ -824,7 +825,7 @@ service cloud.firestore {
       allow list: if isVaultAdmin()
         || (
           isVerifiedAuthEmail()
-          && existing().email == request.auth.token.email.lower()
+          && existing().get('email', '') == request.auth.token.email.lower()
         );
 
       allow create: if isSignedIn()
@@ -921,7 +922,7 @@ service cloud.firestore {
           isVerifiedAuthEmail()
           && request.auth.token.email.lower().size() <= 120
           && userId == preProvisionedUserDocId(request.auth.token.email.lower())
-          && existing().email == request.auth.token.email.lower()
+          && existing().get('email', '') == request.auth.token.email.lower()
           && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         )
       );
@@ -999,12 +1000,12 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(movementId)
         && isValidVaultMovementUpdate(incoming())
-        && !isDayClosed(existing().branchCode, existing().date)
+        && !isDayClosed(existing().get('branchCode', ''), existing().get('date', ''))
         && (
           (
-            existing().status == 'PENDING'
-            && isSupervisorForBranch(existing().branchCode)
-            && (isSuperAdmin() || existing().makerUid != request.auth.uid)
+            existing().get('status', '') == 'PENDING'
+            && isSupervisorForBranch(existing().get('branchCode', ''))
+            && (isSuperAdmin() || (existing().get('makerUid', '') != '' && existing().get('makerUid', '') != request.auth.uid))
             && (
               (
                 incoming().status == 'RECOMMENDED'
@@ -1026,9 +1027,9 @@ service cloud.firestore {
             )
           ) ||
           (
-            existing().status == 'RECOMMENDED'
-            && isManagerForBranch(existing().branchCode)
-            && (isSuperAdmin() || (existing().makerUid != request.auth.uid && existing().get('supervisorUid', '') != request.auth.uid))
+            existing().get('status', '') == 'RECOMMENDED'
+            && isManagerForBranch(existing().get('branchCode', ''))
+            && (isSuperAdmin() || (existing().get('makerUid', '') != '' && existing().get('makerUid', '') != request.auth.uid && existing().get('supervisorUid', '') != '' && existing().get('supervisorUid', '') != request.auth.uid))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'checkerUid', 'checkerName', 'checkerEmployeeId', 'rejectedByRole', 'rejectionReason', 'reviewedAt', 'updatedAt'
             ])
@@ -1227,19 +1228,19 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(bagId)
         && isValidTellerCashBag(incoming())
-        && existing().status == 'HELD'
-        && incoming().id == existing().id
-        && incoming().branchCode == existing().branchCode
-        && incoming().tellerNumber == existing().tellerNumber
-        && incoming().amountLkr == existing().amountLkr
-        && incoming().lodgeDate == existing().lodgeDate
-        && incoming().lodgedByUid == existing().lodgedByUid
-        && incoming().createdAt == existing().createdAt
-        && isVaultOperatorForBranch(existing().branchCode)
+        && existing().get('status', '') == 'HELD'
+        && incoming().id == existing().get('id', bagId)
+        && incoming().branchCode == existing().get('branchCode', '')
+        && incoming().tellerNumber == existing().get('tellerNumber', '')
+        && incoming().amountLkr == existing().get('amountLkr', -1)
+        && incoming().lodgeDate == existing().get('lodgeDate', '')
+        && incoming().lodgedByUid == existing().get('lodgedByUid', '')
+        && ('createdAt' in existing() && incoming().createdAt == existing().createdAt)
+        && isVaultOperatorForBranch(existing().get('branchCode', ''))
         && incoming().status == 'ISSUED'
         && isValidDateStr(incoming().issuedDate)
-        && incoming().issuedDate >= existing().lodgeDate
-        && !isDayClosed(existing().branchCode, incoming().issuedDate)
+        && incoming().issuedDate >= existing().get('lodgeDate', '')
+        && !isDayClosed(existing().get('branchCode', ''), incoming().issuedDate)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'issuedDate', 'issuedByUid', 'issuedByName', 'issuedByEmployeeId', 'issuedAt', 'updatedAt'
         ])
@@ -1249,9 +1250,9 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(bagId)
-        && existing().status == 'HELD'
-        && isVaultOperatorForBranch(existing().branchCode)
-        && !isDayClosed(existing().branchCode, existing().lodgeDate);
+        && existing().get('status', '') == 'HELD'
+        && isVaultOperatorForBranch(existing().get('branchCode', ''))
+        && !isDayClosed(existing().get('branchCode', ''), existing().get('lodgeDate', ''));
     }
 
     // Append-only Audit Trail
@@ -1265,6 +1266,8 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && (!isSuperAdminRoleValue(incoming().actorRole) || isSuperAdmin())
         && (!(incoming().actorRole in ['ADMIN', 'admin', 'Admin']) || isVaultAdmin())
+        && (!isSuperAdminRoleValue(incoming().get('actedAsRole', '')) || isSuperAdmin())
+        && (!(incoming().get('actedAsRole', '') in ['ADMIN', 'admin', 'Admin']) || isVaultAdmin())
         && (
           isVaultAdmin() ||
           canAccessBranch(incoming().branchCode) ||
@@ -1288,8 +1291,8 @@ service cloud.firestore {
         && isValidId(categoryId)
         && isSuperAdmin()
         && isValidTransactionCategory(incoming())
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().get('id', categoryId)
+        && ('createdAt' in existing() && incoming().createdAt == existing().createdAt)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'direction', 'defaultRemark', 'active', 'sortOrder', 'updatedAt'
         ])
@@ -1312,7 +1315,7 @@ service cloud.firestore {
         && configId == 'appRelease'
         && isSuperAdmin()
         && isValidAppRelease(incoming())
-        && incoming().id == existing().id
+        && incoming().id == existing().get('id', configId)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'version', 'buildTime', 'commitSha', 'releaseNotes',
           'forceImmediate', 'broadcastId', 'updatedAt', 'updatedBy'
