@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
-  Calendar,
-  CheckSquare,
+  Check,
+  ChevronDown,
   Code2,
   FileCode2,
   FileSpreadsheet,
@@ -14,7 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Square,
+  SlidersHorizontal,
   Table2,
 } from 'lucide-react';
 import {
@@ -23,9 +23,10 @@ import {
   MovementStatus,
   ReportBranchScope,
   ReportExportFormat,
-  ReportExportSectionKey,
   ReportExportSections,
   ReportPeriodPreset,
+  ReportTypeCategory,
+  VaultBookType,
   VaultBranch,
   VaultMovementBookType,
   VaultUserProfile,
@@ -36,7 +37,6 @@ import {
   getMovementBookShortLabel,
   getTodayDateStr,
   resolveReportDateRange,
-  VAULT_BOOKS,
 } from '../../utils/vaultMath';
 import {
   buildComputedPeriodReport,
@@ -62,9 +62,43 @@ const PERIOD_PRESETS: Array<{ id: ReportPeriodPreset; label: string }> = [
   { id: 'LAST_MONTH', label: 'Last Month' },
   { id: 'LAST_3_MONTHS', label: 'Last 03 Months' },
   { id: 'LAST_YEAR', label: 'Last Year' },
-  { id: 'LIFETIME', label: 'Lifetime' },
   { id: 'CUSTOM', label: 'Custom' },
 ];
+
+const REPORT_TYPE_OPTIONS: Array<{ id: ReportTypeCategory; label: string }> = [
+  { id: 'FULL_CASH', label: 'Full Cash Report' },
+  { id: 'CASH_MOVEMENT', label: 'Cash Movement' },
+  { id: 'AUDIT_REPORT', label: 'Audit Report' },
+  { id: 'DAILY_EOD', label: 'Daily EOD' },
+  { id: 'TELLERS_AND_BAGS', label: 'Tellers & Cash Bags' },
+];
+
+const DIRECTION_OPTIONS: Array<{ id: MovementDirection; label: string }> = [
+  { id: 'ISSUED', label: 'Issuing' },
+  { id: 'LODGED', label: 'Lodging' },
+];
+
+const ALL_DIRECTION_IDS: MovementDirection[] = ['ISSUED', 'LODGED'];
+
+const BOOK_OPTIONS: Array<{ id: VaultBookType; label: string }> = [
+  { id: 'RUNNING_CASH', label: 'Running' },
+  { id: 'NEW_NOTES', label: 'Notes' },
+  { id: 'COINS', label: 'Coins' },
+  { id: 'SUNDRIES', label: 'Sundries' },
+];
+
+const ALL_BOOK_IDS: VaultBookType[] = ['RUNNING_CASH', 'NEW_NOTES', 'COINS', 'SUNDRIES'];
+
+const REPORT_TYPE_DEFAULT_TAB: Record<
+  ReportTypeCategory,
+  'overview' | 'ledger' | 'daily' | 'custody' | 'audit'
+> = {
+  FULL_CASH: 'overview',
+  CASH_MOVEMENT: 'ledger',
+  DAILY_EOD: 'daily',
+  TELLERS_AND_BAGS: 'custody',
+  AUDIT_REPORT: 'audit',
+};
 
 const EXPORT_BUTTONS: Array<{
   format: ReportExportFormat;
@@ -124,19 +158,134 @@ const STATUS_STYLE: Record<MovementStatus, string> = {
   REJECTED: 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800',
 };
 
-const EXPORT_SECTION_META: Array<{
-  key: ReportExportSectionKey;
+interface MultiSelectOption<T extends string> {
+  id: T;
   label: string;
-}> = [
-  { key: 'summary', label: 'Totals & Summary' },
-  { key: 'lodging', label: 'Cash Lodging (+)' },
-  { key: 'issuing', label: 'Cash Issuing (-)' },
-  { key: 'booksAndCategories', label: '4-Book & Categories' },
-  { key: 'tellersAndBags', label: 'Tellers & Cash Bags' },
-  { key: 'dailyEod', label: 'Daily EOD History' },
-  { key: 'extensions', label: 'Extension Balances' },
-  { key: 'auditLogs', label: 'Audit Trail' },
-];
+}
+
+interface MultiSelectDropdownProps<T extends string> {
+  label: string;
+  options: Array<MultiSelectOption<T>>;
+  selected: T[];
+  allOptionLabel: string;
+  displayText: string;
+  emptyWarning?: boolean;
+  onToggleOption: (id: T) => void;
+  onToggleAll: () => void;
+}
+
+function MultiSelectDropdown<T extends string>({
+  label,
+  options,
+  selected,
+  allOptionLabel,
+  displayText,
+  emptyWarning = false,
+  onToggleOption,
+  onToggleAll,
+}: MultiSelectDropdownProps<T>) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const allSelected = options.length > 0 && selected.length === options.length;
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={containerRef} className="relative flex flex-col gap-1 min-w-[165px]">
+      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        {label}
+      </span>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 bg-white dark:bg-slate-950 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+          emptyWarning
+            ? 'border-rose-400 dark:border-rose-700 text-rose-700 dark:text-rose-300'
+            : 'border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900'
+        }`}
+      >
+        <span className="truncate max-w-[180px]">{displayText}</span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-multiselectable="true"
+          className="absolute left-0 top-full mt-1.5 z-30 min-w-[200px] w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1.5"
+        >
+          {options.map((opt) => {
+            const checked = selected.includes(opt.id);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="option"
+                aria-selected={checked}
+                onClick={() => onToggleOption(opt.id)}
+                className="w-full px-3 py-2 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span>{opt.label}</span>
+                <span
+                  className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                    checked
+                      ? 'bg-teal-600 border-teal-600 text-white'
+                      : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950'
+                  }`}
+                >
+                  {checked && <Check className="w-3 h-3" />}
+                </span>
+              </button>
+            );
+          })}
+
+          <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+          <button
+            type="button"
+            role="option"
+            aria-selected={allSelected}
+            onClick={onToggleAll}
+            className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span>{allOptionLabel}</span>
+            <span
+              className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                allSelected
+                  ? 'bg-slate-900 dark:bg-indigo-600 border-slate-900 dark:border-indigo-600 text-white'
+                  : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950'
+              }`}
+            >
+              {allSelected && <Check className="w-3 h-3" />}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   user,
@@ -149,6 +298,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const todayAnchor = useMemo(() => selectedDate || getTodayDateStr(), [selectedDate]);
 
   const [preset, setPreset] = useState<ReportPeriodPreset>('LAST_MONTH');
+  const [reportType, setReportType] = useState<ReportTypeCategory>('FULL_CASH');
+  const [selectedDirections, setSelectedDirections] = useState<MovementDirection[]>([
+    ...ALL_DIRECTION_IDS,
+  ]);
+  const [selectedBooks, setSelectedBooks] = useState<VaultBookType[]>([...ALL_BOOK_IDS]);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
   const [customFrom, setCustomFrom] = useState<string>(
     () => resolveReportDateRange('LAST_MONTH', todayAnchor).fromDate
   );
@@ -160,15 +316,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const [scope, setScope] = useState<ReportBranchScope>('CURRENT');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
-  const [directionFilter, setDirectionFilter] = useState<'ALL' | MovementDirection>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | MovementStatus>('ALL');
-  const [bookFilter, setBookFilter] = useState<VaultMovementBookType>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [tellerFilter, setTellerFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [exportSections, setExportSections] = useState<ReportExportSections>(
-    () => ({ ...DEFAULT_EXPORT_SECTIONS })
-  );
 
   const [reportSubTab, setReportSubTab] = useState<
     'overview' | 'ledger' | 'daily' | 'custody' | 'audit'
@@ -330,70 +481,159 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     void loadReportData();
   };
 
+  const handleSelectReportType = (nextType: ReportTypeCategory) => {
+    setReportType(nextType);
+    setReportSubTab(REPORT_TYPE_DEFAULT_TAB[nextType]);
+    if (nextType !== 'CASH_MOVEMENT') {
+      setSelectedDirections([...ALL_DIRECTION_IDS]);
+      setSelectedBooks([...ALL_BOOK_IDS]);
+    }
+  };
+
+  const handleToggleDirection = (dir: MovementDirection) => {
+    setSelectedDirections((prev) =>
+      prev.includes(dir) ? prev.filter((item) => item !== dir) : [...prev, dir]
+    );
+  };
+
+  const handleToggleBothDirections = () => {
+    setSelectedDirections((prev) =>
+      prev.length === ALL_DIRECTION_IDS.length ? [] : [...ALL_DIRECTION_IDS]
+    );
+  };
+
+  const handleToggleBook = (book: VaultBookType) => {
+    setSelectedBooks((prev) =>
+      prev.includes(book) ? prev.filter((item) => item !== book) : [...prev, book]
+    );
+  };
+
+  const handleToggleAllBooks = () => {
+    setSelectedBooks((prev) =>
+      prev.length === ALL_BOOK_IDS.length ? [] : [...ALL_BOOK_IDS]
+    );
+  };
+
+  const activeDirections = useMemo<MovementDirection[]>(
+    () => (reportType === 'CASH_MOVEMENT' ? selectedDirections : ALL_DIRECTION_IDS),
+    [reportType, selectedDirections]
+  );
+
+  const activeBooks = useMemo<VaultBookType[]>(
+    () => (reportType === 'CASH_MOVEMENT' ? selectedBooks : ALL_BOOK_IDS),
+    [reportType, selectedBooks]
+  );
+
+  const directionSummaryLabel = useMemo(() => {
+    if (selectedDirections.length === 0) return 'Select direction';
+    if (selectedDirections.length === ALL_DIRECTION_IDS.length) return 'Both (Issuing & Lodging)';
+    return selectedDirections[0] === 'ISSUED' ? 'Issuing' : 'Lodging';
+  }, [selectedDirections]);
+
+  const booksSummaryLabel = useMemo(() => {
+    if (selectedBooks.length === 0) return 'Select books';
+    if (selectedBooks.length === ALL_BOOK_IDS.length) return 'All Books';
+    return BOOK_OPTIONS.filter((b) => selectedBooks.includes(b.id))
+      .map((b) => b.label)
+      .join(', ');
+  }, [selectedBooks]);
+
+  const reportTypeLabel = useMemo(
+    () => REPORT_TYPE_OPTIONS.find((item) => item.id === reportType)?.label || 'Full Cash Report',
+    [reportType]
+  );
+
+  const activeMoreFilterCount = useMemo(() => {
+    let count = 0;
+    if (branchFilter !== 'ALL') count += 1;
+    if (statusFilter !== 'ALL') count += 1;
+    if (categoryFilter !== 'ALL') count += 1;
+    if (tellerFilter !== 'ALL') count += 1;
+    if (searchQuery.trim().length > 0) count += 1;
+    return count;
+  }, [branchFilter, statusFilter, categoryFilter, tellerFilter, searchQuery]);
+
   const hasActiveGranularFilters =
-    branchFilter !== 'ALL' ||
-    directionFilter !== 'ALL' ||
-    statusFilter !== 'ALL' ||
-    bookFilter !== 'ALL' ||
-    categoryFilter !== 'ALL' ||
-    tellerFilter !== 'ALL' ||
-    searchQuery.trim().length > 0;
+    activeMoreFilterCount > 0 ||
+    (reportType === 'CASH_MOVEMENT' &&
+      (selectedDirections.length < ALL_DIRECTION_IDS.length ||
+        selectedBooks.length < ALL_BOOK_IDS.length));
 
   const handleResetFilters = () => {
     setBranchFilter('ALL');
-    setDirectionFilter('ALL');
     setStatusFilter('ALL');
-    setBookFilter('ALL');
     setCategoryFilter('ALL');
     setTellerFilter('ALL');
     setSearchQuery('');
+    setSelectedDirections([...ALL_DIRECTION_IDS]);
+    setSelectedBooks([...ALL_BOOK_IDS]);
   };
 
-  const toggleExportSection = (key: ReportExportSectionKey) => {
-    setExportSections((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-  };
-
-  const applyExportPreset = (mode: 'ALL' | 'MOVEMENTS' | 'EOD') => {
-    if (mode === 'ALL') {
-      setExportSections({ ...DEFAULT_EXPORT_SECTIONS });
-    } else if (mode === 'MOVEMENTS') {
-      setExportSections({
-        summary: true,
-        lodging: true,
-        issuing: true,
-        booksAndCategories: false,
-        tellersAndBags: false,
-        dailyEod: false,
-        extensions: false,
-        auditLogs: false,
-      });
-    } else {
-      setExportSections({
-        summary: true,
-        lodging: false,
-        issuing: false,
-        booksAndCategories: true,
-        tellersAndBags: true,
-        dailyEod: true,
-        extensions: true,
-        auditLogs: false,
-      });
+  const exportSections = useMemo<ReportExportSections>(() => {
+    switch (reportType) {
+      case 'CASH_MOVEMENT':
+        return {
+          summary: true,
+          lodging: selectedDirections.includes('LODGED'),
+          issuing: selectedDirections.includes('ISSUED'),
+          booksAndCategories: true,
+          tellersAndBags: false,
+          dailyEod: false,
+          extensions: false,
+          auditLogs: false,
+        };
+      case 'AUDIT_REPORT':
+        return {
+          summary: true,
+          lodging: false,
+          issuing: false,
+          booksAndCategories: false,
+          tellersAndBags: false,
+          dailyEod: false,
+          extensions: false,
+          auditLogs: true,
+        };
+      case 'DAILY_EOD':
+        return {
+          summary: true,
+          lodging: false,
+          issuing: false,
+          booksAndCategories: true,
+          tellersAndBags: false,
+          dailyEod: true,
+          extensions: true,
+          auditLogs: false,
+        };
+      case 'TELLERS_AND_BAGS':
+        return {
+          summary: true,
+          lodging: false,
+          issuing: false,
+          booksAndCategories: false,
+          tellersAndBags: true,
+          dailyEod: false,
+          extensions: false,
+          auditLogs: false,
+        };
+      case 'FULL_CASH':
+      default:
+        return { ...DEFAULT_EXPORT_SECTIONS };
     }
-  };
+  }, [reportType, selectedDirections]);
 
   const selectedExportCount = useMemo(
     () => Object.values(exportSections).filter(Boolean).length,
     [exportSections]
   );
 
-  const selectedExportLabels = useMemo(
-    () =>
-      EXPORT_SECTION_META.filter((item) => exportSections[item.key]).map((item) => item.label),
-    [exportSections]
-  );
+  const missingCashMovementSubSelection =
+    reportType === 'CASH_MOVEMENT' &&
+    (selectedDirections.length === 0 || selectedBooks.length === 0);
+
+  const directionFilterLegacy: 'ALL' | MovementDirection =
+    activeDirections.length === 1 ? activeDirections[0] : 'ALL';
+  const bookFilterLegacy: VaultMovementBookType =
+    activeBooks.length === 1 ? activeBooks[0] : 'ALL';
 
   const computedReport = useMemo(
     () =>
@@ -408,9 +648,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         branchName,
         scopeLabel,
         branchFilter,
-        directionFilter,
+        reportType,
+        directionFilter: directionFilterLegacy,
+        selectedDirections: activeDirections,
         statusFilter,
-        bookFilter,
+        bookFilter: bookFilterLegacy,
+        selectedBooks: activeBooks,
         categoryFilter,
         tellerFilter,
         searchQuery,
@@ -426,9 +669,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       branchName,
       scopeLabel,
       branchFilter,
-      directionFilter,
+      reportType,
+      directionFilterLegacy,
+      activeDirections,
       statusFilter,
-      bookFilter,
+      bookFilterLegacy,
+      activeBooks,
       categoryFilter,
       tellerFilter,
       searchQuery,
@@ -439,8 +685,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   );
 
   const requestExportDownload = (format: ReportExportFormat) => {
-    if (selectedExportCount === 0) {
-      showIslandError('Select at least one section under "What to Export" before downloading.', 'No Sections Selected');
+    if (missingCashMovementSubSelection) {
+      showIslandError(
+        'Select at least one movement direction and one vault book before exporting.',
+        'Selection Required'
+      );
       return;
     }
 
@@ -453,25 +702,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       json: 'JSON Data Archive (.json)',
     };
 
+    const details: ConfirmDialogDetail[] = [
+      { label: 'Export Format', value: labelMap[format] },
+      { label: 'Report Type', value: reportTypeLabel },
+      { label: 'Branch Scope', value: branchFilter === 'ALL' ? scopeLabel : branchFilter },
+      {
+        label: 'Period',
+        value: activeRange.isLifetime
+          ? `Lifetime through ${activeRange.toDate}`
+          : `${activeRange.fromDate} to ${activeRange.toDate}`,
+      },
+    ];
+    if (reportType === 'CASH_MOVEMENT') {
+      details.push(
+        { label: 'Directions', value: directionSummaryLabel },
+        { label: 'Vault Books', value: booksSummaryLabel }
+      );
+    }
+    details.push(
+      { label: 'Matched Transactions', value: String(computedReport.totals.totalTransactions) },
+      { label: 'Cash Lodging (+)', value: `${computedReport.totals.lodgedCount} txns · ${formatLkr(computedReport.totals.totalLodgedLkr)}` },
+      { label: 'Cash Issuing (-)', value: `${computedReport.totals.issuedCount} txns · ${formatLkr(computedReport.totals.totalIssuedLkr)}` }
+    );
+
     setConfirmState({
       title: `Download ${labelMap[format]}`,
-      description: `Generate and download the filtered vault report with your ${selectedExportCount} selected section(s)?`,
+      description: `Generate and download the ${reportTypeLabel} covering ${selectedExportCount} included section(s)?`,
       confirmLabel: `Download .${format.toUpperCase()}`,
       tone: format === 'xlsx' ? 'emerald' : format === 'docx' ? 'indigo' : 'primary',
-      details: [
-        { label: 'Export Format', value: labelMap[format] },
-        { label: 'Branch Scope', value: branchFilter === 'ALL' ? scopeLabel : branchFilter },
-        {
-          label: 'Date Range',
-          value: activeRange.isLifetime
-            ? `Lifetime through ${activeRange.toDate}`
-            : `${activeRange.fromDate} to ${activeRange.toDate}`,
-        },
-        { label: 'Included Sections', value: selectedExportLabels.join(', ') },
-        { label: 'Matched Transactions', value: String(computedReport.totals.totalTransactions) },
-        { label: 'Cash Lodging (+)', value: `${computedReport.totals.lodgedCount} txns · ${formatLkr(computedReport.totals.totalLodgedLkr)}` },
-        { label: 'Cash Issuing (-)', value: `${computedReport.totals.issuedCount} txns · ${formatLkr(computedReport.totals.totalIssuedLkr)}` },
-      ],
+      details,
       action: async () => {
         setExportingFormat(format);
         try {
@@ -513,17 +772,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const { totals, eodSummary, cashBagSummary, extensionSummary } = computedReport;
 
-  const sectionCountMap: Record<ReportExportSectionKey, string> = {
-    summary: `${totals.totalTransactions} txns`,
-    lodging: `${totals.lodgedCount} · ${formatLkr(totals.totalLodgedLkr, false)}`,
-    issuing: `${totals.issuedCount} · ${formatLkr(totals.totalIssuedLkr, false)}`,
-    booksAndCategories: `${computedReport.categoryBreakdown.length} cats`,
-    tellersAndBags: `${computedReport.tellerCashBags.length} bags`,
-    dailyEod: `${computedReport.dailyTrend.length} days`,
-    extensions: `${computedReport.extensionBalances.length} subs`,
-    auditLogs: `${computedReport.auditLogCount} events`,
-  };
-
   return (
     <div className="space-y-4">
       <style>{`@media print { @page { size: A4 landscape; margin: 10mm; } }`}</style>
@@ -537,7 +785,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <span>Period Reports &amp; Multi-Format Exports</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Select a From–To period, filter database transactions by direction, status, book, category, or teller, choose what to include, and export to PDF, Excel, Word, CSV, HTML, or JSON.
+              Choose a Period and Report Type, refine Cash Movement directions and vault books if needed, and download in PDF, Excel, Word, CSV, HTML, or JSON.
             </p>
           </div>
 
@@ -563,7 +811,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               type="button"
               disabled={loading}
               onClick={() => void loadReportData()}
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap disabled:opacity-50"
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh Data</span>
@@ -572,7 +820,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <button
               type="button"
               onClick={requestPrintReport}
-              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print</span>
@@ -580,253 +828,243 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
-        {/* Period Presets + Always-Visible From / To Database Range */}
-        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">
-              <Calendar className="w-3.5 h-3.5" />
-              Period:
-            </span>
-            {PERIOD_PRESETS.map((p) => {
-              const active = preset === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(p.id)}
-                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-600'
-                      : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <form
-            onSubmit={handleApplyCustomDates}
-            className="flex flex-wrap items-end gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
-          >
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                From Date
-              </label>
-              <input
-                type="date"
-                required
-                value={customFrom}
-                onChange={(e) => handleDatePickerChange('from', e.target.value)}
-                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                To Date
-              </label>
-              <input
-                type="date"
-                required
-                value={customTo}
-                onChange={(e) => handleDatePickerChange('to', e.target.value)}
-                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
-            >
-              <Filter className="w-3.5 h-3.5" />
-              <span>Query Database Range</span>
-            </button>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono ml-auto">
-              {activeRange.isLifetime
-                ? `Lifetime through ${activeRange.toDate}`
-                : `${activeRange.fromDate} → ${activeRange.toDate}`}
-            </div>
-          </form>
-
-          {/* Granular Database & Content Filters */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search Ref, Teller, Category, Staff..."
-                className="w-full h-9 pl-8 pr-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-            </div>
-
-            <select
-              aria-label="Filter by direction"
-              value={directionFilter}
-              onChange={(e) => setDirectionFilter(e.target.value as 'ALL' | MovementDirection)}
-              className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">All Directions (Lodging &amp; Issuing)</option>
-              <option value="LODGED">Cash Lodging (+) Only</option>
-              <option value="ISSUED">Cash Issuing (-) Only</option>
-            </select>
-
-            <select
-              aria-label="Filter by workflow status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | MovementStatus)}
-              className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">All Approval Statuses</option>
-              <option value="APPROVED">Approved Only</option>
-              <option value="RECOMMENDED">Recommended Only</option>
-              <option value="PENDING">Pending Only</option>
-              <option value="REJECTED">Rejected Only</option>
-            </select>
-
-            <select
-              aria-label="Filter by vault book"
-              value={bookFilter}
-              onChange={(e) => setBookFilter(e.target.value as VaultMovementBookType)}
-              className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">All Vault Books (Combined)</option>
-              {VAULT_BOOKS.map((b) => (
-                <option key={b.type} value={b.type}>
-                  {b.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by transaction category"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">All Transaction Categories ({filterDropdownOptions.categories.length})</option>
-              {filterDropdownOptions.categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by teller number"
-              value={tellerFilter}
-              onChange={(e) => setTellerFilter(e.target.value)}
-              className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">All Teller Numbers ({filterDropdownOptions.tellers.length})</option>
-              {filterDropdownOptions.tellers.map((t) => (
-                <option key={t} value={t}>
-                  Teller {t}
-                </option>
-              ))}
-            </select>
-
-            {filterDropdownOptions.branches.length > 1 && (
-              <select
-                aria-label="Filter by specific branch"
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+        {/* Main Category Dropdowns */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1 min-w-[165px]">
+              <label
+                htmlFor="report-period-select"
+                className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400"
               >
-                <option value="ALL">All Loaded Branches ({filterDropdownOptions.branches.length})</option>
-                {filterDropdownOptions.branches.map((b) => (
-                  <option key={b.code} value={b.code}>
-                    {b.code} — {b.name}
+                Period
+              </label>
+              <select
+                id="report-period-select"
+                value={preset}
+                onChange={(e) => handleSelectPreset(e.target.value as ReportPeriodPreset)}
+                className="h-9 px-3 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                {PERIOD_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
                   </option>
                 ))}
               </select>
-            )}
-
-            {hasActiveGranularFilters && (
-              <button
-                type="button"
-                onClick={handleResetFilters}
-                className="h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset Filters</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* What to Export Selector */}
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              Select What to Include in Export ({selectedExportCount}/8 Sections)
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => applyExportPreset('ALL')}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                Complete Report
-              </button>
-              <button
-                type="button"
-                onClick={() => applyExportPreset('MOVEMENTS')}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                Lodging &amp; Issuing Only
-              </button>
-              <button
-                type="button"
-                onClick={() => applyExportPreset('EOD')}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                EOD &amp; Custody Only
-              </button>
             </div>
+
+            <div className="flex flex-col gap-1 min-w-[195px]">
+              <label
+                htmlFor="report-type-select"
+                className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+              >
+                Report Type
+              </label>
+              <select
+                id="report-type-select"
+                value={reportType}
+                onChange={(e) => handleSelectReportType(e.target.value as ReportTypeCategory)}
+                className="h-9 px-3 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                {REPORT_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {reportType === 'CASH_MOVEMENT' && (
+              <>
+                <MultiSelectDropdown
+                  label="Movement Direction"
+                  options={DIRECTION_OPTIONS}
+                  selected={selectedDirections}
+                  allOptionLabel="Both (Issuing & Lodging)"
+                  displayText={directionSummaryLabel}
+                  emptyWarning={selectedDirections.length === 0}
+                  onToggleOption={handleToggleDirection}
+                  onToggleAll={handleToggleBothDirections}
+                />
+
+                <MultiSelectDropdown
+                  label="Vault Books"
+                  options={BOOK_OPTIONS}
+                  selected={selectedBooks}
+                  allOptionLabel="All Books"
+                  displayText={booksSummaryLabel}
+                  emptyWarning={selectedBooks.length === 0}
+                  onToggleOption={handleToggleBook}
+                  onToggleAll={handleToggleAllBooks}
+                />
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowMoreFilters((prev) => !prev)}
+              aria-expanded={showMoreFilters}
+              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ml-auto ${
+                showMoreFilters || activeMoreFilterCount > 0
+                  ? 'border-teal-500 dark:border-teal-700 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>
+                More Filters{activeMoreFilterCount > 0 ? ` (${activeMoreFilterCount})` : ''}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showMoreFilters ? 'rotate-180' : ''}`}
+              />
+            </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {EXPORT_SECTION_META.map((item) => {
-              const checked = exportSections[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => toggleExportSection(item.key)}
-                  aria-pressed={checked}
-                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition cursor-pointer ${
-                    checked
-                      ? 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-300 dark:border-teal-800 text-slate-900 dark:text-white'
-                      : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900'
-                  }`}
+          {preset === 'CUSTOM' && (
+            <form
+              onSubmit={handleApplyCustomDates}
+              className="flex flex-wrap items-end gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+            >
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  From Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={customFrom}
+                  onChange={(e) => handleDatePickerChange('from', e.target.value)}
+                  className="h-9 px-2.5 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  To Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={customTo}
+                  onChange={(e) => handleDatePickerChange('to', e.target.value)}
+                  className="h-9 px-2.5 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Filter className="w-3.5 h-3.5" />
+                <span>Query Range</span>
+              </button>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums ml-auto">
+                {activeRange.fromDate} → {activeRange.toDate}
+              </div>
+            </form>
+          )}
+
+          {missingCashMovementSubSelection && (
+            <div className="text-xs text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Select at least one Movement Direction and one Vault Book to filter and export Cash Movement.</span>
+            </div>
+          )}
+
+          {showMoreFilters && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search Ref, Teller, Category, Staff..."
+                  className="w-full h-9 pl-8 pr-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+
+              <select
+                aria-label="Filter by workflow status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | MovementStatus)}
+                className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">All Approval Statuses</option>
+                <option value="APPROVED">Approved Only</option>
+                <option value="RECOMMENDED">Recommended Only</option>
+                <option value="PENDING">Pending Only</option>
+                <option value="REJECTED">Rejected Only</option>
+              </select>
+
+              <select
+                aria-label="Filter by transaction category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">All Categories ({filterDropdownOptions.categories.length})</option>
+                {filterDropdownOptions.categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by teller number"
+                value={tellerFilter}
+                onChange={(e) => setTellerFilter(e.target.value)}
+                className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">All Tellers ({filterDropdownOptions.tellers.length})</option>
+                {filterDropdownOptions.tellers.map((t) => (
+                  <option key={t} value={t}>
+                    Teller {t}
+                  </option>
+                ))}
+              </select>
+
+              {filterDropdownOptions.branches.length > 1 && (
+                <select
+                  aria-label="Filter by specific branch"
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="h-9 px-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    {checked ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                    ) : (
-                      <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                    <span className="text-[11px] font-semibold truncate">{item.label}</span>
-                  </span>
-                  <span className="text-[10px] font-mono opacity-80 shrink-0">
-                    {sectionCountMap[item.key]}
-                  </span>
+                  <option value="ALL">All Loaded Branches ({filterDropdownOptions.branches.length})</option>
+                  {filterDropdownOptions.branches.map((b) => (
+                    <option key={b.code} value={b.code}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {hasActiveGranularFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Filters</span>
                 </button>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Download Export Formats Toolbar */}
         <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            <strong className="text-slate-700 dark:text-slate-200">Active Period:</strong>{' '}
-            <span className="font-mono">{activeRange.label}</span> ·{' '}
-            <strong className="text-slate-700 dark:text-slate-200">Scope:</strong>{' '}
-            {branchFilter === 'ALL' ? scopeLabel : branchFilter}
+            <strong className="text-slate-700 dark:text-slate-200">{reportTypeLabel}</strong> ·{' '}
+            <span className="font-mono tabular-nums">{activeRange.label}</span>
+            {reportType === 'CASH_MOVEMENT' && (
+              <>
+                {' '}
+                · {directionSummaryLabel} · {booksSummaryLabel}
+              </>
+            )}{' '}
+            · {selectedExportCount} section{selectedExportCount === 1 ? '' : 's'}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -837,13 +1075,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <button
                   key={btn.format}
                   type="button"
-                  disabled={loading || Boolean(exportingFormat) || selectedExportCount === 0}
+                  disabled={
+                    loading ||
+                    Boolean(exportingFormat) ||
+                    selectedExportCount === 0 ||
+                    missingCashMovementSubSelection
+                  }
                   onClick={() => requestExportDownload(btn.format)}
-                  title={`Download filtered report as ${btn.label} (${btn.sub})`}
-                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${btn.toneClass}`}
+                  title={`Download ${reportTypeLabel} as ${btn.label} (${btn.sub})`}
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${btn.toneClass}`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isBusy ? `Exporting...` : btn.label}</span>
+                  <span>{isBusy ? 'Exporting...' : btn.label}</span>
                   <span className="hidden sm:inline opacity-75 text-[10px] font-normal">
                     {btn.sub}
                   </span>
@@ -873,13 +1116,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* Printable Report Header */}
       <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
         <h1 className="text-lg font-extrabold text-slate-950">
-          Digital Cash Position — Vault &amp; Cash Movement Period Report
+          Digital Cash Position — {reportTypeLabel}
         </h1>
         <div className="text-xs text-slate-700 mt-1">
           <strong>Scope:</strong> {branchFilter === 'ALL' ? scopeLabel : branchFilter} ·{' '}
-          <strong>Period:</strong> {activeRange.label} · <strong>Prepared By:</strong>{' '}
-          {user.fullName} ({user.employeeId}) · <strong>Generated:</strong>{' '}
-          {computedReport.meta.generatedAt}
+          <strong>Period:</strong> {activeRange.label}
+          {reportType === 'CASH_MOVEMENT' && (
+            <>
+              {' '}
+              · <strong>Directions:</strong> {directionSummaryLabel} · <strong>Books:</strong>{' '}
+              {booksSummaryLabel}
+            </>
+          )}{' '}
+          · <strong>Prepared By:</strong> {user.fullName} ({user.employeeId}) ·{' '}
+          <strong>Generated:</strong> {computedReport.meta.generatedAt}
         </div>
       </div>
 

@@ -7,6 +7,7 @@ import {
   ReportBranchScope,
   ReportExportSections,
   ReportPeriodPreset,
+  ReportTypeCategory,
   TellerCashBag,
   VaultAuditLog,
   VaultBookType,
@@ -42,9 +43,12 @@ export interface ReportFilterOptions {
   branchName: string;
   scopeLabel: string;
   branchFilter: string;
+  reportType?: ReportTypeCategory;
   directionFilter: 'ALL' | MovementDirection;
+  selectedDirections?: MovementDirection[];
   statusFilter: 'ALL' | MovementStatus;
   bookFilter: VaultMovementBookType;
+  selectedBooks?: VaultBookType[];
   categoryFilter: string;
   tellerFilter: string;
   searchQuery: string;
@@ -237,8 +241,10 @@ export function matchesMovementFilters(
     ReportFilterOptions,
     | 'branchFilter'
     | 'directionFilter'
+    | 'selectedDirections'
     | 'statusFilter'
     | 'bookFilter'
+    | 'selectedBooks'
     | 'categoryFilter'
     | 'tellerFilter'
     | 'searchQuery'
@@ -247,13 +253,33 @@ export function matchesMovementFilters(
   if (filters.branchFilter !== 'ALL' && m.branchCode !== filters.branchFilter) {
     return false;
   }
-  if (filters.directionFilter !== 'ALL' && m.direction !== filters.directionFilter) {
+  if (filters.selectedDirections !== undefined) {
+    if (filters.selectedDirections.length === 0) {
+      return false;
+    }
+    if (!filters.selectedDirections.includes(m.direction)) {
+      return false;
+    }
+  } else if (filters.directionFilter !== 'ALL' && m.direction !== filters.directionFilter) {
     return false;
   }
   if (filters.statusFilter !== 'ALL' && m.status !== filters.statusFilter) {
     return false;
   }
-  if (filters.bookFilter !== 'ALL') {
+  if (filters.selectedBooks !== undefined) {
+    if (filters.selectedBooks.length === 0) {
+      return false;
+    }
+    if (filters.selectedBooks.length < 4) {
+      const bookAmts = getMovementBookAmounts(m);
+      const matchesAnyBook = filters.selectedBooks.some(
+        (b) => (bookAmts[b] || 0) > 0 || m.bookType === b
+      );
+      if (!matchesAnyBook) {
+        return false;
+      }
+    }
+  } else if (filters.bookFilter !== 'ALL') {
     const bookAmts = getMovementBookAmounts(m);
     if ((bookAmts[filters.bookFilter] || 0) <= 0 && m.bookType !== filters.bookFilter) {
       return false;

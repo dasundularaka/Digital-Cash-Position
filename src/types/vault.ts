@@ -292,6 +292,13 @@ export type ReportPeriodPreset =
 
 export type ReportBranchScope = 'CURRENT' | 'CONSOLIDATED' | 'ALL';
 
+export type ReportTypeCategory =
+  | 'FULL_CASH'
+  | 'CASH_MOVEMENT'
+  | 'AUDIT_REPORT'
+  | 'DAILY_EOD'
+  | 'TELLERS_AND_BAGS';
+
 export type ReportExportFormat = 'pdf' | 'xlsx' | 'docx' | 'csv' | 'json' | 'html';
 
 export type ReportExportSectionKey =

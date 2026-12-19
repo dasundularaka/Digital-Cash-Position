@@ -14,9 +14,62 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { ReportExportFormat, VaultMovement } from '../types/vault';
+import {
+  ReportExportFormat,
+  ReportTypeCategory,
+  VaultBookType,
+  VaultMovement,
+} from '../types/vault';
 import { formatLkr, getMovementBookShortLabel } from './vaultMath';
 import { ComputedPeriodReport } from './reportAnalytics';
+
+const REPORT_TYPE_LABEL_MAP: Record<ReportTypeCategory, string> = {
+  FULL_CASH: 'Full Cash Report',
+  CASH_MOVEMENT: 'Cash Movement',
+  AUDIT_REPORT: 'Audit Report',
+  DAILY_EOD: 'Daily EOD',
+  TELLERS_AND_BAGS: 'Tellers & Cash Bags',
+};
+
+const REPORT_TYPE_SLUG_MAP: Record<ReportTypeCategory, string> = {
+  FULL_CASH: 'Full_Cash',
+  CASH_MOVEMENT: 'Cash_Movement',
+  AUDIT_REPORT: 'Audit_Report',
+  DAILY_EOD: 'Daily_EOD',
+  TELLERS_AND_BAGS: 'Tellers_Cash_Bags',
+};
+
+const BOOK_SHORT_LABEL_MAP: Record<VaultBookType, string> = {
+  RUNNING_CASH: 'Running',
+  NEW_NOTES: 'Notes',
+  COINS: 'Coins',
+  SUNDRIES: 'Sundries',
+};
+
+export function formatReportTypeLabel(type?: ReportTypeCategory): string {
+  return type ? REPORT_TYPE_LABEL_MAP[type] : 'Full Cash Report';
+}
+
+export function formatDirectionSelection(meta: ComputedPeriodReport['meta']): string {
+  if (meta.selectedDirections !== undefined) {
+    if (meta.selectedDirections.length === 0) return 'None';
+    if (meta.selectedDirections.length === 2) return 'Both (Issuing & Lodging)';
+    return meta.selectedDirections[0] === 'ISSUED' ? 'Issuing' : 'Lodging';
+  }
+  if (meta.directionFilter === 'ISSUED') return 'Issuing';
+  if (meta.directionFilter === 'LODGED') return 'Lodging';
+  return 'Both (Issuing & Lodging)';
+}
+
+export function formatBookSelection(meta: ComputedPeriodReport['meta']): string {
+  if (meta.selectedBooks !== undefined) {
+    if (meta.selectedBooks.length === 0) return 'None';
+    if (meta.selectedBooks.length >= 4) return 'All Books';
+    return meta.selectedBooks.map((b) => BOOK_SHORT_LABEL_MAP[b] || b).join(', ');
+  }
+  if (meta.bookFilter === 'ALL') return 'All Books';
+  return BOOK_SHORT_LABEL_MAP[meta.bookFilter] || meta.bookFilter;
+}
 
 function sanitizeFileSlug(val: string): string {
   return String(val || 'Vault')
@@ -33,10 +86,11 @@ export function buildReportFilename(report: ComputedPeriodReport, ext: ReportExp
       : report.meta.scope === 'CONSOLIDATED'
       ? `${sanitizeFileSlug(report.meta.branchCode)}_CONSOLIDATED`
       : sanitizeFileSlug(report.meta.branchCode);
+  const typeSlug = report.meta.reportType ? REPORT_TYPE_SLUG_MAP[report.meta.reportType] : 'Full_Cash';
   const rangeSlug = report.meta.isLifetime
     ? `LIFETIME_TO_${report.meta.toDate}`
     : `${report.meta.fromDate}_TO_${report.meta.toDate}`;
-  return `DCP_Vault_Report_${scopeSlug}_${rangeSlug}.${ext}`;
+  return `DCP_${typeSlug}_${scopeSlug}_${rangeSlug}.${ext}`;
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -90,10 +144,11 @@ function fmtLkrSigned(val: number): string {
 function formatFilterSummaryLine(report: ComputedPeriodReport): string {
   const m = report.meta;
   const parts = [
+    `Type=${formatReportTypeLabel(m.reportType)}`,
     `Branch=${m.branchFilter === 'ALL' ? m.scopeLabel : m.branchFilter}`,
-    `Dir=${m.directionFilter}`,
+    `Dir=${formatDirectionSelection(m)}`,
     `Status=${m.statusFilter}`,
-    `Book=${m.bookFilter}`,
+    `Books=${formatBookSelection(m)}`,
   ];
   if (m.categoryFilter !== 'ALL') parts.push(`Category=${m.categoryFilter}`);
   if (m.tellerFilter !== 'ALL') parts.push(`Teller=${m.tellerFilter}`);
@@ -184,7 +239,7 @@ export async function generatePeriodReportPdf(report: ComputedPeriodReport): Pro
     font: fontBold,
     color: rgb(1, 1, 1),
   });
-  page.drawText(pdfText('TREASURY & BRANCH VAULT PERIOD REPORT'), {
+  page.drawText(pdfText(formatReportTypeLabel(report.meta.reportType).toUpperCase()), {
     x: MARGIN + 14,
     y: cursorY - 34,
     size: 8.5,
@@ -668,13 +723,14 @@ export function generatePeriodReportExcel(report: ComputedPeriodReport): Blob {
       ['Prepared By', report.meta.preparedBy],
       ['Branch Scope', report.meta.scopeLabel],
       ['Branch Filter', report.meta.branchFilter],
+      ['Report Type', formatReportTypeLabel(report.meta.reportType)],
       ['Period Preset', report.meta.preset],
       ['Period Range', report.meta.periodLabel],
       ['From Date', report.meta.fromDate],
       ['To Date', report.meta.toDate],
-      ['Direction Filter', report.meta.directionFilter],
+      ['Movement Direction', formatDirectionSelection(report.meta)],
       ['Status Filter', report.meta.statusFilter],
-      ['Book Filter', report.meta.bookFilter],
+      ['Vault Books', formatBookSelection(report.meta)],
       ['Category Filter', report.meta.categoryFilter],
       ['Teller Filter', report.meta.tellerFilter],
       ['Search Filter', report.meta.searchQuery || 'None'],
@@ -959,7 +1015,7 @@ export async function generatePeriodReportWord(report: ComputedPeriodReport): Pr
       spacing: { after: 60 },
       children: [
         new TextRun({
-          text: 'Digital Cash Position — Vault & Cash Movement Report',
+          text: `Digital Cash Position — ${formatReportTypeLabel(report.meta.reportType)}`,
           bold: true,
           size: 32,
           color: '0F172A',
@@ -1243,8 +1299,8 @@ export function generatePeriodReportCsv(report: ComputedPeriodReport): Blob {
     lines.push(cols.map(escapeCsvField).join(','));
   };
 
-  pushRow(['Digital Cash Position - Filtered Period Report']);
-  pushRow(['Scope', report.meta.scopeLabel, 'Period', report.meta.periodLabel, 'Filters', formatFilterSummaryLine(report), 'Generated', report.meta.generatedAt]);
+  pushRow([`Digital Cash Position - ${formatReportTypeLabel(report.meta.reportType)}`]);
+  pushRow(['Report Type', formatReportTypeLabel(report.meta.reportType), 'Scope', report.meta.scopeLabel, 'Period', report.meta.periodLabel, 'Filters', formatFilterSummaryLine(report), 'Generated', report.meta.generatedAt]);
   lines.push('');
 
   if (sec.summary) {
@@ -1418,8 +1474,9 @@ export function generatePeriodReportHtml(report: ComputedPeriodReport): Blob {
 </style>
 </head>
 <body>
-  <h1>Digital Cash Position — Filtered Vault &amp; Cash Movement Report</h1>
+  <h1>Digital Cash Position — ${escapeHtml(formatReportTypeLabel(report.meta.reportType))}</h1>
   <div class="meta">
+    <strong>Report Type:</strong> ${escapeHtml(formatReportTypeLabel(report.meta.reportType))} &middot;
     <strong>Scope:</strong> ${escapeHtml(report.meta.scopeLabel)} &middot;
     <strong>Period:</strong> ${escapeHtml(report.meta.periodLabel)} &middot;
     <strong>Filters:</strong> ${escapeHtml(formatFilterSummaryLine(report))} &middot;
