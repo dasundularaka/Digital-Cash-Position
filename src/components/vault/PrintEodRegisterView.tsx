@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Download,
   Lock,
   Printer,
 } from 'lucide-react';
@@ -24,6 +25,8 @@ import {
   getMovementBookShortLabel,
 } from '../../utils/vaultMath';
 import { extractReadableFirebaseError, finalizeAndLockEodRegister } from '../../services/vaultService';
+import { generateEodRegisterPdf, triggerEodPdfDownload } from '../../utils/eodRegisterPdf';
+import { showIslandSuccess, showIslandWarning } from '../../utils/dynamicIslandBus';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface PrintEodRegisterViewProps {
@@ -78,6 +81,8 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
   const [printConfirmOpen, setPrintConfirmOpen] = useState(false);
   const [locking, setLocking] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [printNotice, setPrintNotice] = useState<string | null>(null);
 
   const printTimestamp = useMemo(
     () =>
@@ -133,11 +138,59 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
     dailyBalance?.verificationHash ||
     `EOD-${branchCode}-${selectedDate.replace(/-/g, '')}`;
 
+  const handleDownloadPdf = async () => {
+    setPrintNotice(null);
+    setDownloadingPdf(true);
+    try {
+      const blob = await generateEodRegisterPdf({
+        user,
+        branchCode,
+        branchName,
+        activeBranch,
+        parentMainBranch,
+        extensionBalances,
+        bagSummary,
+        selectedDate,
+        openingSourceLabel,
+        reconciliations,
+        approvedMovements,
+        dailyBalance,
+        orientation,
+        showZeroDenoms,
+        includeMovements,
+        printTimestamp,
+        registerRef,
+      });
+      triggerEodPdfDownload(blob, branchCode, selectedDate);
+      showIslandSuccess(
+        `Saved EOD Register PDF for ${branchCode} (${selectedDate}).`,
+        'PDF Ready'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not generate EOD Register PDF.';
+      setPrintNotice(msg);
+      showIslandWarning(msg, 'PDF Export Failed');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const handleConfirmPrint = () => {
+    setPrintNotice(null);
     setPrintConfirmOpen(false);
-    setTimeout(() => {
+    try {
+      if (typeof window.print !== 'function') {
+        const msg = 'Direct printing is unavailable in this browser window. Click "Download PDF" to save and print the register.';
+        setPrintNotice(msg);
+        showIslandWarning(msg, 'Print Blocked');
+        return;
+      }
       window.print();
-    }, 80);
+    } catch {
+      const msg = 'This preview window blocks direct printing permissions. Click "Download PDF" to save and print the register.';
+      setPrintNotice(msg);
+      showIslandWarning(msg, 'Print Blocked');
+    }
   };
 
   const handleConfirmLockEod = async (remarksInput: string) => {
@@ -270,8 +323,18 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
 
             <button
               type="button"
+              disabled={downloadingPdf}
+              onClick={() => void handleDownloadPdf()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{downloadingPdf ? 'Preparing PDF...' : 'Download PDF'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPrintConfirmOpen(true)}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print EOD Register</span>
@@ -309,6 +372,20 @@ export const PrintEodRegisterView: React.FC<PrintEodRegisterViewProps> = ({
         {lockError && (
           <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-medium">
             {lockError}
+          </div>
+        )}
+
+        {printNotice && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200 font-medium">
+            <span>{printNotice}</span>
+            <button
+              type="button"
+              onClick={() => void handleDownloadPdf()}
+              disabled={downloadingPdf}
+              className="px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-600 text-white text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              Download PDF
+            </button>
           </div>
         )}
       </div>

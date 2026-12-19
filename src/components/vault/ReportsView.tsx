@@ -499,9 +499,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         { label: 'Transactions', value: String(computedReport.totals.totalTransactions) },
       ],
       action: () => {
-        setTimeout(() => {
+        try {
           window.print();
-        }, 80);
+        } catch {
+          showIslandError(
+            'Direct printing is blocked by this browser window. Use the PDF export button instead.',
+            'Print Blocked'
+          );
+        }
       },
     });
   };
