@@ -1173,6 +1173,9 @@ export async function createVaultMovement(params: {
       if (!hasValidTs(payloadObj.updatedAt)) ruleFailures.push('updatedAt:not_serverTimestamp');
 
       const ruleCheckStr = ruleFailures.length === 0 ? 'PASS' : `FAIL(${ruleFailures.join(';')})`;
+      if (!plainHint && ruleCheckStr === 'PASS') {
+        plainHint = ` Your payload passed all local rule checks, which indicates the published firestore.rules on project "${firebaseConfig.projectId}" (database "${firebaseConfig.firestoreDatabaseId}") is outdated or out of sync.`;
+      }
       const errCode = String((error as any)?.code || 'unknown');
       const rawErrShort = (error instanceof Error ? error.message : String(error || '')).slice(0, 120);
       const denomKeys = payloadObj.denominations && typeof payloadObj.denominations === 'object' ? Object.keys(payloadObj.denominations).length : -1;
@@ -1580,6 +1583,9 @@ export async function finalizeAndLockEodRegister(params: {
       }
 
       const ruleCheckStr = failedOp === 'getDoc' ? 'N/A(getDoc)' : ruleFailures.length === 0 ? 'PASS' : `FAIL(${ruleFailures.join(';')})`;
+      if (!plainHint && ruleCheckStr === 'PASS') {
+        plainHint = ` Your payload passed all local rule checks, which indicates the published firestore.rules on project "${firebaseConfig.projectId}" (database "${firebaseConfig.firestoreDatabaseId}") is outdated or out of sync.`;
+      }
       const errCode = String((error as any)?.code || 'unknown');
       const rawErrShort = (error instanceof Error ? error.message : String(error || '')).slice(0, 120);
 
